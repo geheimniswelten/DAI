@@ -66,6 +66,7 @@ destructor TDAIWizard.Destroy;
 var
   LOTAServices: IOTAServices;
 begin
+  UnregisterDAIOptionsPage;
   TDAIIDEToolbar.Shutdown;
   TDAIRuntime.Stop;
 
@@ -77,7 +78,6 @@ begin
   FIDENotifierIndex := -1;
   FIDENotifier := nil;
 
-  UnregisterDAIOptionsPage;
   RemoveAboutEntry;
   inherited Destroy;
 end;

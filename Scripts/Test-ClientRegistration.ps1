@@ -4,7 +4,8 @@ param(
     [string]$Platform = 'Win32',
     [string]$BdsRoot = $env:BDS,
     [Alias('Dcc32')]
-    [string]$Compiler
+    [string]$Compiler,
+    [switch]$ManualClientsOnly
 )
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
@@ -25,6 +26,8 @@ $testCompilerArgs = @('-B', '-Q', ('-E' + $testBin), ('-N0' + $testDcu), ('-U' +
   (Join-Path $PSScriptRoot 'Test-ClientRegistration.dpr'))
 & $Compiler @testCompilerArgs
 if ($LASTEXITCODE -ne 0) { throw 'Isolated Delphi registration test compilation failed.' }
-& (Join-Path $testBin 'Test-ClientRegistration.exe') $testFixtures
+$testArguments = @($testFixtures)
+if ($ManualClientsOnly) { $testArguments += '--manual-clients-only' }
+& (Join-Path $testBin 'Test-ClientRegistration.exe') @testArguments
 if ($LASTEXITCODE -ne 0) { throw 'Isolated Delphi registration tests failed.' }
 Write-Host ('Test files and private backups: ' + $testRunRoot)

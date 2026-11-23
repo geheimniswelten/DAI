@@ -1,5 +1,18 @@
 # Änderungsprotokoll
 
+## 1.2.37
+
+- Die Optionen und der Tooltip des DAI-Buttons zeigen die DAI-Version. Im Kontextmenü ist „Server stoppen“ bei laufendem Server der Standardeintrag.
+
+- Die Status-Memos haben einen sichtbaren Rahmen. Die Spaltenüberschriften der Berechtigungen stehen direkt über den Auswahlfeldern.
+
+- Das Mausrad scrollt auch am freien Rand der DAI-Optionsseite. Über ComboBoxen bleibt es bei der Bedienung der Auswahl.
+
+- Der Mausrad-Hook der Optionsseite wird auch bei direkter Frame-Zerstörung und nativer Zerstörung des Elternfensters freigegeben. Package-Abbau sperrt die erneute Installation vor allen wartenden Shutdown-Schritten und entfernt die Optionsseite frühzeitig. Damit bleiben keine Windows-Callbacks auf die entladene DAI-BPL zurück.
+
+- Zehn farbige Client-Statusfelder über der Registrierungsanzeige zeigen den Zustand kompakt. Klick, Enter oder Leertaste wählen die Details; andere Clients bleiben in der Übersicht sichtbar. Erforderliche Updates/Fehler sind rot, kleinere Prüfhinweise gelb und vorhandene aktuelle Registrierungen grün; „unverändert“ ohne Registrierung bleibt inaktiv.
+- Eigent und Gemini Desktop können je Verbindungsbereich einzeln als manuell eingerichtet bestätigt werden und erscheinen dann blau. Die allgemeine manuelle Bestätigung besitzt ihr eigenes M-Feld. Entwürfe werden erst beim Speichern oder Registrieren übernommen; bestehende automatische Warnungen bleiben wirksam.
+
 ## 1.2.36
 
 - `debugger_processes_list`, `debugger_process_load` und `debugger_process_attach` erschließen die Prozessfunktionen des aktuellen IDE-Debuggers lokal und remote. `debugger_control` unterstützt zusätzlich `detach`; der Status beschreibt Fähigkeiten und Grenzen der öffentlichen ToolsAPI.

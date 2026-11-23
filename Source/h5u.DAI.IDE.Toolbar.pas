@@ -38,6 +38,7 @@ uses
   Vcl.ImgList,
   Vcl.Menus,
   h5u.DAI.Clients.Registration,
+  h5u.DAI.Consts,
   h5u.DAI.Localization,
   h5u.DAI.Log,
   h5u.DAI.OTA.Helpers,
@@ -1609,10 +1610,11 @@ begin
   if LActive then
   begin
     LCaption := DAIText('DAI aktiv', 'DAI active', 'DAI actif', 'DAI 稼働中');
-    LHint := Format(DAIText('DAI aktiv auf Port %d. Klicken zum Stoppen.',
-      'DAI active on port %d. Click to stop.',
-      'DAI actif sur le port %d. Cliquez pour arrêter.',
-      'DAI はポート %d で稼働中です。クリックして停止します。'), [TDAIRuntime.ServerPort]);
+    LHint := Format(DAIText('DAI %s aktiv auf Port %d',
+      'DAI %s active on port %d',
+      'DAI %s actif sur le port %d',
+      'DAI %s はポート %d で稼働中です'), [CDAIVersion, TDAIRuntime.ServerPort]) + sLineBreak +
+      DAIText('Klicken zum Stoppen.', 'Click to stop.', 'Cliquez pour arrêter.', 'クリックして停止します。');
     LCommand := DAIText('Server &stoppen', '&Stop server', '&Arrêter le serveur', 'サーバーを停止');
     LImage := FImages[sgActive];
     if TDAIRuntime.TryGetMCPAccessAgeMs(LAccessAgeMs) then
@@ -1640,10 +1642,11 @@ begin
   else
   begin
     LCaption := DAIText('DAI inaktiv', 'DAI inactive', 'DAI inactif', 'DAI 停止中');
-    LHint := Format(DAIText('DAI inaktiv; kein aktiver Port. Klicken zum Starten mit gespeichertem Port %d.',
-      'DAI inactive; no active port. Click to start on saved port %d.',
-      'DAI inactif ; aucun port actif. Cliquez pour démarrer sur le port enregistré %d.',
-      'DAI は停止中です。クリックすると保存済みのポート %d で起動します。'), [TDAISettings.Instance.Port]);
+    LHint := Format(DAIText('DAI %s inaktiv; kein aktiver Port. Gespeicherter Port: %d.',
+      'DAI %s inactive; no active port. Saved port: %d.',
+      'DAI %s inactif ; aucun port actif. Port enregistré : %d.',
+      'DAI %s は停止中です。アクティブなポートはありません。保存済みポート: %d。'), [CDAIVersion, TDAISettings.Instance.Port]) + sLineBreak +
+      DAIText('Klicken zum Starten.', 'Click to start.', 'Cliquez pour démarrer.', 'クリックして起動します。');
     LCommand := DAIText('Server &starten', '&Start server', '&Démarrer le serveur', 'サーバーを起動');
     LImage := FImages[sgInactive];
   end;
@@ -1705,10 +1708,10 @@ begin
   if FBusy then
   begin
     LCaption := 'DAI …';
-    LHint := DAIText('DAI: Serverzustand wird geändert.',
-      'DAI: Changing server state.',
-      'DAI : changement d’état du serveur.',
-      'DAI: サーバーの状態を変更中です。');
+    LHint := Format(DAIText('DAI %s: Serverzustand wird geändert.',
+      'DAI %s: Changing server state.',
+      'DAI %s : changement d’état du serveur.',
+      'DAI %s: サーバーの状態を変更中です。'), [CDAIVersion]);
   end;
   LHint := LHint + sLineBreak + 'IDE : ' + LIDEPermissions + sLineBreak +
     DAIText('Projekt : ', 'Project : ', 'Projet : ', 'プロジェクト : ') + LProjectPermissions;
@@ -1725,6 +1728,8 @@ begin
       FToggleItem.Caption := LCommand;
     if FToggleItem.Enabled <> not FBusy then
       FToggleItem.Enabled := not FBusy;
+    if FToggleItem.Default <> LActive then
+      FToggleItem.Default := LActive;
   end;
   if Assigned(FIDEPermissionItem) and (FIDEPermissionItem.Caption <> 'IDE : ' + LIDEPermissions) then
     FIDEPermissionItem.Caption := 'IDE : ' + LIDEPermissions;

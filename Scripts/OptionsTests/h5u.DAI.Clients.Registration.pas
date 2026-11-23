@@ -12,6 +12,8 @@ type
     class var UnregisterCount: Integer;
     class var StatusCount: Integer;
     class var StatusJSON: string;
+    class var UnregisterJSON: string;
+    class var LastStatusClient: string;
     class var FindCount: Integer;
     class var RemoveFoundCount: Integer;
     class var FindJSON: string;
@@ -74,6 +76,7 @@ end;
 class function TDAIClientRegistration.Status(const AClient: string): TJSONObject;
 begin
   Inc(StatusCount);
+  LastStatusClient := AClient;
   if StatusJSON <> '' then
     Exit(TJSONObject.ParseJSONValue(StatusJSON) as TJSONObject);
   Result := TJSONObject.Create;
@@ -83,6 +86,7 @@ end;
 class function TDAIClientRegistration.UnregisterFiles(const AClient: string): TJSONObject;
 begin
   Inc(UnregisterCount);
+  if UnregisterJSON <> '' then Exit(TJSONObject.ParseJSONValue(UnregisterJSON) as TJSONObject);
   Result := Status(AClient);
 end;
 

@@ -652,7 +652,8 @@ begin
     end;
     if not AClient.Supported then
     begin
-      SetStatus(Result, 'manual_configuration', AClient.Note, False);
+      SetStatus(Result, 'manual_configuration', AClient.Note,
+        (';' + TDAISettings.Instance.ManualClientRegistrations + ';').Contains(';' + AClient.Id + ';'));
       Exit;
     end;
     if (AAction <> 'status') and not AClient.Detected and not AExplicit then

@@ -137,7 +137,7 @@ laufen; Status erneut prüfen. Auch ohne Token funktionieren die lokalen Prozess
 Manueller Aufruf (der Client kommuniziert anschließend über STDIN/STDOUT):
 
 ```text
-DAI.McpBridge.exe --launcher --url http://127.0.0.1:7331/mcp --ide "C:\Program Files (x86)\Embarcadero\Studio\37.0\bin\bds.exe" --dai-version 1.2.36
+DAI.McpBridge.exe --launcher --url http://127.0.0.1:7331/mcp --ide "C:\Program Files (x86)\Embarcadero\Studio\37.0\bin\bds.exe" --dai-version 1.2.37
 ```
 
 Alle automatisch registrierten Starthelfer und die Angaben für die manuelle Registrierung enthalten mit `--dai-version` die DAI-Version der registrierenden IDE.
@@ -247,7 +247,7 @@ Zuerst URL und Token des Clients mit dem laufenden Server abgleichen. Bereits ge
 übernommenen Verbindungsdaten; nach einer Änderung müssen auch diese Clientverbindungen neu gestartet werden. Die Datei kann bereits korrekt
 registriert sein, während eine ältere Verbindung noch den vorherigen Token verwendet.
 
-Server-, Client-, Codex- und Skillstatus in den DAI-Optionen sind randlose, schreibgeschützte Textfelder mit Umbruch und Scrollen.
+Server-, Client-, Codex- und Skillstatus in den DAI-Optionen sind umrahmte, schreibgeschützte Textfelder mit Umbruch und Scrollen.
 Mit **Strg+A**, **Strg+C** lassen sich vollständige Fehlermeldungen und Pfade kopieren. Die Clientliste zeigt die konkrete Registrierungsursache.
 Ein Konflikt um einen nicht sicher zugeordneten Eintrag kann auch das Deregistrieren blockieren; die Meldung bezieht sich dann weiterhin auf
 vorhandene Konfiguration und verschwindet erst nach bewusster Bereinigung des betreffenden Eintrags.
@@ -1001,7 +1001,12 @@ Bei abweichend konfigurierten Werkzeugen kann `output_codepage` explizit gesetzt
 
 ## KI-Client-Registrierung
 
-Die Optionsseite bietet eine Clientauswahl und eine Ergebnisliste mit Status, Pfad, Hinweisen und Sicherungsdateien. Alle Registrierungsoperationen sind Delphi-Code.
+Die Optionsseite zeigt über der Ergebnisliste zehn kompakte Statusfelder: **Co**, **CC**, **CD**, **Ei**, **GC**, **GD**, **He**, **LM**, **OC**, **M**.
+Die Kürzel stehen für Codex, Claude Code, Claude Desktop, Eigent, Gemini CLI, Gemini Desktop, Hermes, LM Studio, OpenClaw und manuelle Registrierung.
+Dunkelgrau bedeutet nicht erkannt, Hellgrau inaktiv/nicht registriert, Rot notwendige Aktualisierung oder Fehler, Gelb einen Prüfhinweis,
+Grün eine vorhandene aktuelle Registrierung und Blau eine manuelle Bestätigung. Maus-Hints nennen Client und Status; ein Klick oder Enter/Leertaste
+wählt die Clientdetails aus. Die übrigen Statusfelder bleiben sichtbar. **M** fokussiert die allgemeine manuelle Bestätigung.
+Eine Clientauswahl und die kopierbare Ergebnisliste zeigen weiterhin Status, Pfad, Hinweise und Sicherungsdateien. Alle Registrierungsoperationen sind Delphi-Code.
 `clients_registration_status`, `clients_register` und `clients_unregister` nehmen optional `client` entgegen. Ohne Angabe bzw. mit `all` werden alle bekannten Clients geprüft;
 bei der Registrierung werden nur erkannte Clients eingerichtet. Mit einer konkreten Client-ID ist eine ausdrückliche Einrichtung auch ohne vorhandene Konfigurationsdatei möglich.
 
@@ -1050,6 +1055,12 @@ Hinweise auf veraltete Registrierungen, Konflikte, Lesefehler und Serverfehler b
 Die Checkbox wird mit **Speichern** oder **Registrieren** übernommen; **Abbrechen** verwirft die Änderung.
 Gemeinsame Verbindungen speichern sie unter `HKCU\Software\DelphiAI\DAI\Connection`, IDE-eigene Verbindungen im jeweiligen DAI-Profil,
 jeweils als `ManualClientRegistration` (standardmäßig aus). Die gemeinsame Bestätigung gilt dadurch auch für andere Delphi-Versionen.
+
+**Eigent manuell eingerichtet** und **Gemini Desktop manuell eingerichtet** bestätigen diese beiden Clients einzeln. Ihre Felder sind zunächst hellgrau
+und nach der Bestätigung blau. Das allgemeine **Manuell registriert** bestätigt keinen bestimmten Client. Diese Angaben sind keine automatische
+Erkennung oder Verbindungsprüfung. Sie bleiben bis **Speichern** oder **Registrieren** Entwürfe; auch getrennte Entwürfe der Verbindungsebenen bleiben erhalten.
+Die bestätigten Client-IDs werden unter denselben Registrybereichen als `ManualClientRegistrations` gespeichert (etwa `eigent;gemini-desktop`).
+Der MCP-Status behält für diese Clients `supported: false` und `status: manual_configuration`; `registered: true` kennzeichnet ihre bewusste Bestätigung.
 
 ### Codex und vorhandener Skill
 

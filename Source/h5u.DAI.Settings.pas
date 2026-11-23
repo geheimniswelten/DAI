@@ -14,6 +14,9 @@ type
     FAllowIDEStartStop: Boolean;
     FLifecycleChangePending: Boolean;
     FManualClientRegistration: Boolean;
+    FManualClientRegistrations: string;
+    FManualRegistrationsChangePending: Boolean;
+    FManualRegistrationsChangeShared: Boolean;
     FManualRegistrationChangePending: Boolean;
     FManualRegistrationChangeShared: Boolean;
     FLogAccessPoints: Boolean;
@@ -30,6 +33,8 @@ type
     FCustomReadDirectoriesAlwaysAllowed: Boolean;
     FRegistryRoot: string;
     function GetAllowIDEStartStop: Boolean;
+    function GetManualClientRegistrations: string;
+    procedure SetManualClientRegistrations(const ARegistrations: string);
     function GetManualClientRegistration: Boolean;
     procedure SetManualClientRegistration(const ARegistered: Boolean);
     procedure SetAllowIDEStartStop(const AAllowed: Boolean);
@@ -48,6 +53,7 @@ type
     procedure DiscardLifecycleChange;
     procedure DiscardManualRegistrationChange;
     function ReadManualClientRegistration(const AShared: Boolean): Boolean;
+    function ReadManualClientRegistrations(const AShared: Boolean): string;
     function ExpandPath(const APath: string): string;
     function LocalizedProjectsDirectoryHint: string;
     function DelphiSourceDirectory: string;
@@ -58,6 +64,7 @@ type
     function ReadOnlyRootDirectories: TArray<string>;
     property Enabled: Boolean read FEnabled write FEnabled;
     property AllowIDEStartStop: Boolean read GetAllowIDEStartStop write SetAllowIDEStartStop;
+    property ManualClientRegistrations: string read GetManualClientRegistrations write SetManualClientRegistrations;
     property ManualClientRegistration: Boolean read GetManualClientRegistration write SetManualClientRegistration;
     property LogAccessPoints: Boolean read FLogAccessPoints write FLogAccessPoints;
     property Port: Integer read FPort write FPort;
@@ -332,6 +339,7 @@ end;
 procedure TDAISettings.DiscardManualRegistrationChange;
 begin
   FManualRegistrationChangePending := False;
+  FManualRegistrationsChangePending := False;
 end;
 
 function TDAISettings.ReadManualClientRegistration(const AShared: Boolean): Boolean;
@@ -358,6 +366,71 @@ begin
   finally
     LRegistry.Free;
   end;
+end;
+
+function CanonicalManualClientRegistrations(const AValue: string): string;
+var
+  LItem: string;
+  LEigent, LGeminiDesktop: Boolean;
+begin
+  LEigent := False;
+  LGeminiDesktop := False;
+  for LItem in AValue.Split([';']) do
+  begin
+    if SameText(Trim(LItem), 'eigent') then
+      LEigent := True
+    else if SameText(Trim(LItem), 'gemini-desktop') then
+      LGeminiDesktop := True;
+  end;
+  Result := '';
+  if LEigent then
+    Result := 'eigent';
+  if LGeminiDesktop then
+  begin
+    if Result <> '' then
+      Result := Result + ';';
+    Result := Result + 'gemini-desktop';
+  end;
+end;
+
+function TDAISettings.ReadManualClientRegistrations(const AShared: Boolean): string;
+var
+  LRegistry: TRegistry;
+  LRegistryRoot: string;
+  LAccess: Cardinal;
+begin
+  Result := '';
+  LAccess := KEY_READ;
+  if AShared then
+  begin
+    LRegistryRoot := CSharedConnectionRegistryRoot;
+    LAccess := LAccess or KEY_WOW64_64KEY;
+  end
+  else
+    LRegistryRoot := FRegistryRoot;
+  LRegistry := TRegistry.Create(LAccess);
+  try
+    LRegistry.RootKey := HKEY_CURRENT_USER;
+    if LRegistry.OpenKeyReadOnly(LRegistryRoot) and LRegistry.ValueExists('ManualClientRegistrations') and
+      (LRegistry.GetDataType('ManualClientRegistrations') = rdString) then
+      Result := CanonicalManualClientRegistrations(LRegistry.ReadString('ManualClientRegistrations'));
+  finally
+    LRegistry.Free;
+  end;
+end;
+
+function TDAISettings.GetManualClientRegistrations: string;
+begin
+  if FManualRegistrationsChangePending and (FManualRegistrationsChangeShared = FUseSharedConnectionSettings) then
+    Exit(FManualClientRegistrations);
+  Result := ReadManualClientRegistrations(FUseSharedConnectionSettings);
+end;
+
+procedure TDAISettings.SetManualClientRegistrations(const ARegistrations: string);
+begin
+  FManualClientRegistrations := CanonicalManualClientRegistrations(ARegistrations);
+  FManualRegistrationsChangeShared := FUseSharedConnectionSettings;
+  FManualRegistrationsChangePending := True;
 end;
 
 function TDAISettings.GetManualClientRegistration: Boolean;
@@ -727,6 +800,27 @@ begin
           RaiseLastOSError;
         LRegistry.WriteBool('ManualClientRegistration', FManualClientRegistration);
         FManualRegistrationChangePending := False;
+      finally
+        LRegistry.Free;
+      end;
+    end;
+    if FManualRegistrationsChangePending then
+    begin
+      LManualAccess := KEY_READ or KEY_WRITE;
+      if FManualRegistrationsChangeShared then
+      begin
+        LRegistryRoot := CSharedConnectionRegistryRoot;
+        LManualAccess := LManualAccess or KEY_WOW64_64KEY;
+      end
+      else
+        LRegistryRoot := FRegistryRoot;
+      LRegistry := TRegistry.Create(LManualAccess);
+      try
+        LRegistry.RootKey := HKEY_CURRENT_USER;
+        if not LRegistry.OpenKey(LRegistryRoot, True) then
+          RaiseLastOSError;
+        LRegistry.WriteString('ManualClientRegistrations', FManualClientRegistrations);
+        FManualRegistrationsChangePending := False;
       finally
         LRegistry.Free;
       end;

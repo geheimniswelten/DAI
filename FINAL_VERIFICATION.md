@@ -1,5 +1,44 @@
 # DAI 1.2.36 – Suchindex-Stash integriert, 24. Oktober 2026
 
+Nachtrag zu Rahmen und Berechtigungsspalten, 23. November 2026:
+Alle Status-Memos der Optionen besitzen einen sichtbaren Rahmen; Kopieren, Umbruch und Scrollen bleiben erhalten.
+Die Berechtigungsüberschriften stehen unter der Projektbeschreibung direkt über den Auswahlfeldern, auch ohne geladenes Projekt.
+Bestanden je Win32/Win64: 1751 native Optionsprüfungen einschließlich des Zustands ohne Projekt. Die native deutsche Vorschau wurde geprüft.
+Die installierte BPL wurde nicht ersetzt; die Änderungen werden nach Neubau und Neuladen sichtbar.
+
+Nachtrag zur Zusammenführung nach stash pop, 23. November 2026:
+Der erfolgreiche Fast-forward auf 0228652 wurde mit den lokalen Statusfeldern, manuellen Bestätigungen und dem umfassenderen Hook-Lebenszyklusfix zusammengeführt.
+Beide Abschaltfunktionen verwenden denselben globalen Hookzustand; WM_NCDESTROY, frühe Optionsabmeldung, Doppelschutz und Fehlerbehandlung bleiben erhalten.
+Bestanden je Win32/Win64: 1751 native Optionsprüfungen und 50 echte BPL-Entladeprüfungen. Die Package-Builds erfolgen in getrennten Testverzeichnissen.
+Der Verifier meldet weiterhin ausschließlich die neun bereits bekannten überlangen Zeilen in Codex.Registration und MCP.Protocol; das Manifest wird separat aktualisiert.
+Der Stash vom 23. November sowie der ältere FastMM-Stash bleiben unverändert erhalten. Es läuft kein Merge oder Rebase, der einen Abschlusscommit erfordert.
+
+Nachtrag zum Absturz beim Package-Neubau, 21. November 2026:
+Windows protokollierte bds.exe PID 0x3A2C am 21.11.2026 um 04:17:53 mit Execute-AV in DAI370.bpl_unloaded, RVA 0x2234BC; anschließend 0xc000041d am selben Ort.
+Die registrierte BPL Build/Win32/DAI370.bpl hatte PE-Zeitstempel 0x6AFFC08C. Ihr exportiertes CreateWnd bei RVA 0x223520 übergibt genau diese Adresse an WH_GETMESSAGE.
+Damit ist OptionsWheelHook als zurückgebliebener Windows-Callback belegt. VCL-Destruktor und native Elternfensterzerstörung können DestroyWnd umgehen.
+Eine gemeinsame idempotente Freigabe läuft jetzt auch im Frame-Destruktor und bei WM_NCDESTROY. Der frühe Package-Abbau sperrt erneute Hookinstallation vor den Runtime-Warte-/Synchronisationsschritten.
+Ein echter Test-BPL-Host besteht je Win32/Win64 50 Prüfungen: Frame.Free, native Elternfensterzerstörung, mehrfaches RecreateWnd, zwei Frames, expliziter Shutdown und Scrollimpulse ohne Hook.
+Nach tatsächlichem UnloadPackage bestätigt er die fehlende Modulabbildung und ruft mit einem geposteten WM_NULL den nativen GetMessage-Hookweg auf.
+Die gezielt ohne Destruktor-/WM_NCDESTROY-Freigabe gebaute Gegenprobe scheitert erwartungsgemäß am verbliebenen Hook nach Frame.Free.
+Die 1720 Optionsprüfungen bestehen weiterhin je Architektur. Die Optionsseite wird über die offizielle OTA abgemeldet; IDE-eigene Frames werden nicht eigenmächtig freigegeben.
+Delphi war während der Bearbeitung beendet. Die aktuelle Debug-BPL wurde für Win32/Win64 in die regulären Build-Ausgabepfade neu gebaut; die registrierte Win32-Datei ist damit aktualisiert.
+Die alte Win32-BPL und der Adressnachweis bleiben unter Build/CrashEvidence-20261121-OptionsWheelHook erhalten. Ein erneuter IDE-Start oder Live-Neubau in Delphi wurde nicht automatisch ausgelöst.
+Die zuvor dokumentierten unabhängigen Verifier-/Registrierungstestprobleme bleiben unverändert; der Hashstand wird separat aktualisiert.
+
+Nachtrag zur kompakten Clientregistrierungsübersicht, 21. November 2026:
+Die Optionsseite zeigt Co, CC, CD, Ei, GC, GD, He, LM, OC und M als eine Reihe farbiger Panels über den kopierbaren Details.
+Die Übersicht bleibt bei der Detailauswahl vollständig. Pflichtupdates und Fehler behalten Vorrang vor gelben Hinweisen; unveränderte entfernte Einträge bleiben inaktiv.
+Eigent und Gemini Desktop erhalten individuelle, verbindungsbereichsbezogene manuelle Bestätigungen; die allgemeine manuelle Bestätigung bleibt separat.
+Einstellungen werden nur nach expliziter Übernahme gespeichert. Abbruch, fehlgeschlagene Speicherung, Retry und externe Änderungen werden durch UI-/Registrytests geprüft.
+Bestanden je Win32/Win64: 1720 native Optionsprüfungen, 178 isolierte Registry-/Einstellungsprüfungen in 14 Szenarien und sechs gezielte manuelle Clientstatusprüfungen.
+Die native Darstellung wurde in Deutsch, Englisch, Französisch und Japanisch bei 96 und 192 DPI gerendert und visuell geprüft.
+Das reale Delphi-13-Package wurde für Win32 und Win64 in getrennten Testverzeichnissen gebaut. Delphi war für die Dateibearbeitung beendet; installierte Dateien wurden nicht ersetzt.
+Die vollständige Registrierungssuite scheiterte bei ReplaceFile für eine private Test-Ownership-Datei mit Windows-Fehler 1175; derselbe Fehler wurde mit unverändertem HEAD reproduziert.
+Der Projektverifier meldete neun bereits vorhandene überlange Zeilen in Codex.Registration und MCP.Protocol. Beide Dateien sind unverändert gegenüber HEAD; kein neuer Befund an den geänderten Units. Die 32 Python-Verifier-Tests bestehen.
+Der Dateihash-Manifeststand wurde separat aktualisiert; die genannten bestehenden Prüfprobleme werden dadurch nicht als bestanden gewertet.
+Delphi 11/12 sowie eine laufende IDE mit geladenem neuen Package wurden hier nicht geprüft. Die temporären Registrierungsprofile und Diagnosekopien wurden aus Work in ein temporäres Archiv verschoben.
+
 Nachtrag zu Projektwechseln und Compiler-Ausgaben, 1. November 2026:
 project_open liefert nach der Schreibfreigabe einen verfolgbaren Auftrag; Statusabfragen lesen nur dessen gesicherten Zustand.
 Protokoll und Dispatcher überspringen die aktive OTA-Projektabfrage für diese Aufträge sowie die nativen IDE-/Dialogwerkzeuge.

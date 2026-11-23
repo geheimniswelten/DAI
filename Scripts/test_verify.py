@@ -498,7 +498,7 @@ class LocalizedOptionsLayoutTests(unittest.TestCase):
         content = content[:start] + content[end:]
         target = content.index("  FUnregisterButton := TButton.Create(Self);")
         errors = self.check_frame(content[:target] + block + "\n" + content[target:])
-        self.assertTrue(any("ganz unten" in error for error in errors), errors)
+        self.assertTrue(any("Neustart-Hinweis" in error for error in errors), errors)
         self.assertFalse(any("Neustart der Codex-App fehlt" in error for error in errors), errors)
 
 

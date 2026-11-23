@@ -268,6 +268,44 @@ begin
   Check((LBytes[0] = $EF) and (LBytes[1] = $BB) and (LBytes[2] = $BF), 'UTF8 BOM retained');
 end;
 
+procedure ManualClientConfirmationTests;
+var LJson: TJSONObject;
+begin
+  LJson := TDAIClientRegistration.Status('eigent');
+  try
+    Check(ClientStatus(LJson) = 'manual_configuration', 'Eigent uses documented manual route');
+    Check(not TJSONObject(TJSONArray(LJson.GetValue('clients')).Items[0]).GetValue<Boolean>('registered'),
+      'Eigent defaults to unconfirmed');
+  finally
+    LJson.Free;
+  end;
+  TDAISettings.Instance.ManualClientRegistrations := 'eigent';
+  LJson := TDAIClientRegistration.Status('eigent');
+  try
+    Check(ClientStatus(LJson) = 'manual_configuration', 'Confirmed Eigent remains manual');
+    Check(TJSONObject(TJSONArray(LJson.GetValue('clients')).Items[0]).GetValue<Boolean>('registered'),
+      'Eigent confirmation is reported');
+  finally
+    LJson.Free;
+  end;
+  LJson := TDAIClientRegistration.Status('gemini-desktop');
+  try
+    Check(not TJSONObject(TJSONArray(LJson.GetValue('clients')).Items[0]).GetValue<Boolean>('registered'),
+      'Eigent confirmation does not confirm Gemini Desktop');
+  finally
+    LJson.Free;
+  end;
+  TDAISettings.Instance.ManualClientRegistrations := 'gemini-desktop';
+  LJson := TDAIClientRegistration.Status('gemini-desktop');
+  try
+    Check(TJSONObject(TJSONArray(LJson.GetValue('clients')).Items[0]).GetValue<Boolean>('registered'),
+      'Gemini Desktop confirmation is reported');
+  finally
+    LJson.Free;
+  end;
+  TDAISettings.Instance.ManualClientRegistrations := '';
+end;
+
 procedure RegistrationTests;
 var
   LClient: string;
@@ -381,12 +419,6 @@ begin
   end;
   LJson := TDAIClientRegistration.UnregisterFiles('codex');
   LJson.Free;
-  LJson := TDAIClientRegistration.Status('eigent');
-  try
-    Check(ClientStatus(LJson) = 'manual_configuration', 'Eigent uses documented manual route');
-  finally
-    LJson.Free;
-  end;
   LPath := TPath.Combine(GRoot, '.gemini\settings.json');
   TFile.WriteAllText(LPath, '{}', TEncoding.UTF8);
   TFile.WriteAllText(LPath + '.dai-registration.json', '{"owner":"other"}', TEncoding.UTF8);
@@ -1701,10 +1733,21 @@ end;
 begin
   DAISetLanguageForTests(dlGerman);
   try
-    if ParamCount <> 1 then
-      raise Exception.Create('Pass the isolated test directory.');
+    if not (ParamCount in [1, 2]) then
+      raise Exception.Create('Pass the isolated test directory and optionally --manual-clients-only.');
+    if ParamCount = 2 then
+      if ParamStr(2) <> '--manual-clients-only' then raise Exception.Create('Unknown test selection.');
     GRoot := TPath.GetFullPath(ParamStr(1));
     ForceDirectories(GRoot);
+    SetEnvironmentVariable('USERPROFILE', PChar(GRoot));
+    SetEnvironmentVariable('APPDATA', PChar(TPath.Combine(GRoot, 'AppData\Roaming')));
+    SetEnvironmentVariable('LOCALAPPDATA', PChar(TPath.Combine(GRoot, 'AppData\Local')));
+    ManualClientConfirmationTests;
+    if ParamCount = 2 then
+    begin
+      Writeln('OK: ', GCount, ' isolated manual-client status checks');
+      Exit;
+    end;
     SkillLoadedFileSafetyTests;
     ParserTests;
     SafeFileTests;

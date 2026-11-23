@@ -14,6 +14,9 @@ uses
   Winapi.Messages,
   h5u.DAI.Types;
 
+const
+  WM_DAI_OPTIONS_WHEEL = WM_APP + $444;
+
 type
   TDAIOptionsFrame = class(TFrame)
   private
@@ -33,6 +36,8 @@ type
     FConnectionTokenDraft: array[Boolean] of string;
     FManualRegistrationLoaded: array[Boolean] of Boolean;
     FManualRegistrationDraft: array[Boolean] of Boolean;
+    FManualClientsLoaded: array[Boolean] of string;
+    FManualClientsDraft: array[Boolean] of string;
     FPortEdit: TEdit;
     FPortSearchButton: TButton;
     FPortRangeAvailable: Boolean;
@@ -59,6 +64,7 @@ type
     FPermissionModified: array[TDAIPermissionScope, TDAIPermissionCategory] of Boolean;
     FClientComboBox: TComboBox;
     FClientStatusMemo: TMemo;
+    FClientStatusPanels: array[0..9] of TPanel;
     FCodexStatusMemo: TMemo;
     FSkillStatusMemo: TMemo;
     FRegisterButton: TButton;
@@ -66,6 +72,8 @@ type
     FFindRegistrationsButton: TButton;
     FManualRegistrationButton: TButton;
     FManualClientRegistrationCheckBox: TCheckBox;
+    FManualEigentCheckBox: TCheckBox;
+    FManualGeminiDesktopCheckBox: TCheckBox;
     FShowToolsButton: TButton;
     FWheelHookRegistered: Boolean;
     FWheelRemainder: Integer;
@@ -73,7 +81,15 @@ type
     procedure StatusMemoKeyDown(Sender: TObject; var Key: Word; Shift: TShiftState);
     procedure BuildControls;
     procedure RefreshServerStatus;
-    procedure DisplayClientStatus(const AStatus: TJSONObject);
+    procedure DisplayClientStatus(const AStatus: TJSONObject; const AResetPanels: Boolean = False);
+    procedure BuildClientStatusPanels(var ATop: Integer);
+    procedure UpdateClientStatusPanels(const AStatus: TJSONObject; const AReset: Boolean);
+    procedure UpdateManualClientStatusPanels;
+    procedure ClientStatusClicked(Sender: TObject);
+    procedure ClientStatusKeyDown(Sender: TObject; var Key: Word; Shift: TShiftState);
+    procedure ManualRegistrationChanged(Sender: TObject);
+    procedure LoadManualClientsDraft(const AClients: string);
+    function SelectedManualClients: string;
     procedure AddPermissionRow(const AParent: TWinControl; const ACategory: TDAIPermissionCategory; var ATop: Integer);
     procedure PopulatePermissionCombo(const AComboBox: TComboBox);
     procedure PermissionChanged(Sender: TObject);
@@ -109,7 +125,10 @@ type
     procedure SetPermissionComboLevel(const AComboBox: TComboBox; const ALevel: TDAIPermissionLevel);
     function PermissionContext(const AScope: TDAIPermissionScope): TDAIRequestContext;
     procedure DetachWheelHook;
+    procedure WMNCDestroy(var Message: TWMNCDestroy); message WM_NCDESTROY;
+    function WheelScrollHost: TScrollingWinControl;
     procedure ScrollWheel(AWheelDelta: Integer);
+    procedure WMOptionsWheel(var Message: TWMMouseWheel); message WM_DAI_OPTIONS_WHEEL;
     procedure WMMouseWheel(var Message: TWMMouseWheel); message WM_MOUSEWHEEL;
   protected
     procedure CreateWnd; override;
@@ -117,6 +136,10 @@ type
   public
     constructor Create(AOwner: TComponent); override;
     destructor Destroy; override;
+    class procedure Shutdown; static;
+{$IFDEF DAI_OPTIONS_TEST}
+    class function TestWheelHook: NativeUInt; static;
+{$ENDIF}
     procedure LoadFromSettings;
     procedure StoreToSettings;
     function ValidateContents: Boolean;
@@ -154,6 +177,25 @@ uses
   h5u.DAI.Runtime,
   h5u.DAI.Registry.Editor,
   h5u.DAI.Settings;
+
+type
+  TDAIRegistrationPanelState = (rpsNotDetected, rpsInactive, rpsError, rpsWarning, rpsCurrent, rpsManual);
+
+  TDAIRegistrationPanel = class(TPanel)
+  protected
+    procedure Paint; override;
+    procedure DoEnter; override;
+    procedure DoExit; override;
+  public
+    property OnKeyDown;
+  end;
+
+const
+  CRegistrationClients: array[0..9] of string = ('codex', 'claude-code', 'claude-desktop', 'eigent', 'gemini',
+    'gemini-desktop', 'hermes', 'lm-studio', 'openclaw', 'manual');
+  CRegistrationShortNames: array[0..9] of string = ('Co', 'CC', 'CD', 'Ei', 'GC', 'GD', 'He', 'LM', 'OC', 'M');
+  CRegistrationLabels: array[0..9] of string = ('Codex', 'Claude Code (CLI / VS Code)', 'Claude Desktop', 'Eigent',
+    'Gemini CLI / Code Assist', 'Gemini Desktop', 'Hermes', 'LM Studio', 'OpenClaw', '');
 
 type
   TDAIManualRegistrationDialog = class(TForm)
@@ -508,15 +550,36 @@ end;
 
 procedure ShutdownDAIOptionsWheelRouting;
 begin
-  // The IDE may still own the options frame when the package starts unloading.
+  // Block HWND recreation before teardown waits pump messages or synchronized work.
   GOptionsWheelShuttingDown := True;
   RemoveOptionsWheelHook;
+  GOptionsWheelWindows := 0;
+end;
+
+function FindVisibleOptionsFrame(const AParent: TWinControl): TDAIOptionsFrame;
+var
+  LIndex: Integer;
+begin
+  if not AParent.Visible then
+    Exit(nil);
+  if AParent is TDAIOptionsFrame then
+    Exit(TDAIOptionsFrame(AParent));
+  for LIndex := 0 to AParent.ControlCount - 1 do
+    if AParent.Controls[LIndex] is TWinControl then
+    begin
+      Result := FindVisibleOptionsFrame(TWinControl(AParent.Controls[LIndex]));
+      if Assigned(Result) then
+        Exit;
+    end;
+  Result := nil;
 end;
 
 procedure RouteOptionsWheel(var AMessage: TMsg);
 var
   LRoot: HWND;
   LTarget, LControl: TWinControl;
+  LViewport: TScrollBox;
+  LFrame: TDAIOptionsFrame;
   LPoint: TSmallPoint;
 begin
   if (AMessage.message <> WM_MOUSEWHEEL) or (LoWord(AMessage.wParam) <> 0) or (GetCapture <> 0) then
@@ -529,25 +592,39 @@ begin
   // The IDE can leave keyboard focus in the tree. Route only within that same dialog.
   if (LRoot = 0) or (LRoot <> GetAncestor(LTarget.Handle, GA_ROOT)) or not IsWindowEnabled(LRoot) then
     Exit;
+
+  LViewport := nil;
   LControl := LTarget;
   while Assigned(LControl) and not (LControl is TDAIOptionsFrame) do
+  begin
+    if (LControl is TScrollBox) and not Assigned(LViewport) then
+      LViewport := TScrollBox(LControl);
     LControl := LControl.Parent;
-  if not Assigned(LControl) then
+  end;
+  LFrame := TDAIOptionsFrame(LControl);
+  // In the IDE the gutter can belong to the containing options viewport.
+  if not Assigned(LFrame) and Assigned(LViewport) then
+    LFrame := FindVisibleOptionsFrame(LViewport);
+  if not Assigned(LFrame) then
     Exit;
-  if not LControl.Showing then
+  if not LFrame.Showing then
     Exit;
 
-  // Keep the wheel in an open selection list and preserve native scrolling over a memo.
-  if LTarget is TCustomComboBox then
-    if TCustomComboBox(LTarget).DroppedDown then
-      Exit;
-  if not (LTarget is TCustomMemo) then
-    LTarget := LControl;
   LControl := FindControl(GetFocus);
   if LControl is TCustomComboBox then
     if TCustomComboBox(LControl).DroppedDown then
       Exit;
-  AMessage.hwnd := LTarget.Handle;
+  if LTarget is TCustomComboBox then
+    if TCustomComboBox(LTarget).DroppedDown then
+      Exit;
+  if (LTarget is TCustomComboBox) or (LTarget is TCustomMemo) then
+    AMessage.hwnd := LTarget.Handle
+  else
+  begin
+    // Bypass VCL mouse redispatch to graphics controls and the focused control.
+    AMessage.hwnd := LFrame.Handle;
+    AMessage.message := WM_DAI_OPTIONS_WHEEL;
+  end;
 end;
 
 function OptionsWheelHook(ACode: Integer; AWParam: WPARAM; ALParam: LPARAM): LRESULT; stdcall;
@@ -575,10 +652,12 @@ end;
 
 procedure TDAIOptionsFrame.DetachWheelHook;
 begin
+  FWheelRemainder := 0;
   if not FWheelHookRegistered then
     Exit;
   FWheelHookRegistered := False;
-  Dec(GOptionsWheelWindows);
+  if GOptionsWheelWindows > 0 then
+    Dec(GOptionsWheelWindows);
   if GOptionsWheelWindows = 0 then
     RemoveOptionsWheelHook;
 end;
@@ -586,23 +665,62 @@ end;
 procedure TDAIOptionsFrame.DestroyWnd;
 begin
   DetachWheelHook;
-  FWheelRemainder := 0;
+  inherited;
+end;
+
+procedure TDAIOptionsFrame.WMNCDestroy(var Message: TWMNCDestroy);
+begin
+  // Parent HWND destruction and TWinControl.Destroy can bypass DestroyWnd.
+  DetachWheelHook;
   inherited;
 end;
 
 destructor TDAIOptionsFrame.Destroy;
 begin
-  // TWinControl.Destroy calls DestroyWindowHandle directly.
   DetachWheelHook;
   inherited;
 end;
 
+class procedure TDAIOptionsFrame.Shutdown;
+begin
+  ShutdownDAIOptionsWheelRouting;
+end;
+
+{$IFDEF DAI_OPTIONS_TEST}
+class function TDAIOptionsFrame.TestWheelHook: NativeUInt;
+begin
+  Result := GOptionsWheelHook;
+end;
+{$ENDIF}
+
+function TDAIOptionsFrame.WheelScrollHost: TScrollingWinControl;
+var
+  LControl: TWinControl;
+begin
+  LControl := Self;
+  while Assigned(LControl) do
+  begin
+    if (LControl = Self) or (LControl is TScrollBox) then
+    begin
+      Result := TScrollingWinControl(LControl);
+      if Result.VertScrollBar.Visible and (Result.VertScrollBar.Range > Result.ClientHeight) then
+        Exit;
+    end;
+    LControl := LControl.Parent;
+  end;
+  Result := nil;
+end;
+
 procedure TDAIOptionsFrame.ScrollWheel(AWheelDelta: Integer);
 var
+  LHost: TScrollingWinControl;
   LLines: DWORD;
-  LDetents, LStep: Integer;
+  LDetents, LStep, LPrevious: Integer;
   LPosition: Int64;
 begin
+  LHost := WheelScrollHost;
+  if not Assigned(LHost) then
+    Exit;
   Inc(FWheelRemainder, AWheelDelta);
   LDetents := FWheelRemainder div WHEEL_DELTA;
   FWheelRemainder := FWheelRemainder mod WHEEL_DELTA;
@@ -611,20 +729,31 @@ begin
   if not SystemParametersInfo(SPI_GETWHEELSCROLLLINES, 0, @LLines, 0) then
     LLines := 3;
   if LLines = WHEEL_PAGESCROLL then
-    LStep := ClientHeight
+    LStep := LHost.ClientHeight
   else
   begin
-    LPosition := Int64(LLines) * MulDiv(16, CurrentPPI, 96);
-    if LPosition > ClientHeight then
-      LPosition := ClientHeight;
+    LPosition := Int64(LLines) * MulDiv(16, LHost.CurrentPPI, 96);
+    if LPosition > LHost.ClientHeight then
+      LPosition := LHost.ClientHeight;
     LStep := Integer(LPosition);
   end;
-  LPosition := Int64(VertScrollBar.Position) - Int64(LDetents) * LStep;
+  LPrevious := LHost.VertScrollBar.Position;
+  LPosition := Int64(LPrevious) - Int64(LDetents) * LStep;
   if LPosition < 0 then
     LPosition := 0
-  else if LPosition > VertScrollBar.Range then
-    LPosition := VertScrollBar.Range;
-  VertScrollBar.Position := Integer(LPosition);
+  else if LPosition > LHost.VertScrollBar.Range then
+    LPosition := LHost.VertScrollBar.Range;
+  LHost.VertScrollBar.Position := Integer(LPosition);
+  if LHost.VertScrollBar.Position <> LPrevious then
+    // Refresh the themed scrollbar after updating the VCL position.
+    LHost.Perform(WM_VSCROLL, SB_ENDSCROLL, 0);
+end;
+
+procedure TDAIOptionsFrame.WMOptionsWheel(var Message: TWMMouseWheel);
+begin
+  if not GOptionsWheelShuttingDown and Showing then
+    ScrollWheel(Message.WheelDelta);
+  Message.Result := 1;
 end;
 
 procedure TDAIOptionsFrame.WMMouseWheel(var Message: TWMMouseWheel);
@@ -719,7 +848,7 @@ begin
   Result.Name := AName;
   Result.Parent := Self;
   Result.SetBounds(24, ATop, AWidth, AHeight);
-  Result.BorderStyle := bsNone;
+  Result.BorderStyle := bsSingle;
   Result.ParentColor := True;
   Result.ReadOnly := True;
   Result.TabStop := True;
@@ -746,6 +875,235 @@ begin
   end;
 end;
 
+procedure TDAIRegistrationPanel.Paint;
+var LRect: TRect;
+begin
+  inherited;
+  if Focused then
+  begin
+    LRect := ClientRect;
+    InflateRect(LRect, -3, -3);
+    DrawFocusRect(Canvas.Handle, LRect);
+  end;
+end;
+
+procedure TDAIRegistrationPanel.DoEnter;
+begin
+  inherited;
+  Invalidate;
+end;
+
+procedure TDAIRegistrationPanel.DoExit;
+begin
+  inherited;
+  Invalidate;
+end;
+
+function ClientRegistrationStatusText(const AStatus: string): string;
+begin
+  Result := AStatus;
+  if Result = 'registered' then Result := DAIText('registriert', 'registered', 'inscrit', '登録済み')
+  else if Result = 'unregistered' then Result := DAIText('deregistriert', 'unregistered', 'désinscrit', '登録解除済み')
+  else if Result = 'not_registered' then Result := DAIText('nicht registriert', 'not registered', 'non inscrit', '未登録')
+  else if Result = 'needs_update' then Result := DAIText('Registrierung muss aktualisiert werden', 'registration needs updating', 'inscription à mettre à jour', '登録の更新が必要')
+  else if Result = 'not_detected' then Result := DAIText('nicht erkannt', 'not detected', 'non détecté', '未検出')
+  else if Result = 'unsupported' then Result := DAIText('manuelle Einrichtung erforderlich', 'manual setup required', 'configuration manuelle requise', '手動設定が必要')
+  else if Result = 'manual_configuration' then Result := DAIText('manuelle Einrichtung erforderlich', 'manual setup required', 'configuration manuelle requise', '手動設定が必要')
+  else if Result = 'configured' then Result := DAIText('registriert', 'registered', 'inscrit', '登録済み')
+  else if Result = 'configured_pending' then Result := DAIText('registriert; Verwaltungsabschluss offen', 'registered; management finalization pending',
+    'inscrit ; finalisation de la gestion en attente', '登録済み。管理処理の完了待ち')
+  else if Result = 'removed' then Result := DAIText('deregistriert', 'unregistered', 'désinscrit', '登録解除済み')
+  else if Result = 'unchanged' then Result := DAIText('unverändert', 'unchanged', 'inchangé', '変更なし')
+  else if Result = 'conflict' then Result := DAIText('Konflikt', 'conflict', 'conflit', '競合')
+  else if Result = 'missing_bridge' then Result := DAIText('Delphi-Brücke fehlt', 'Delphi bridge missing', 'passerelle Delphi absente', 'Delphiブリッジがありません')
+  else if Result = 'error' then Result := DAIText('Fehler', 'error', 'erreur', 'エラー');
+end;
+
+procedure SetRegistrationPanel(const APanel: TPanel; const AState: TDAIRegistrationPanelState; const AHint: string);
+begin
+  APanel.Font.Color := clBlack;
+  case AState of
+    rpsNotDetected: begin APanel.Color := clGray; APanel.Font.Color := clWhite; end;
+    rpsInactive: APanel.Color := clSilver;
+    rpsError: APanel.Color := RGB(235, 110, 110);
+    rpsWarning: APanel.Color := RGB(255, 220, 100);
+    rpsCurrent: APanel.Color := RGB(130, 210, 140);
+    rpsManual: APanel.Color := RGB(110, 180, 240);
+  end;
+  APanel.Hint := AHint;
+end;
+
+procedure TDAIOptionsFrame.BuildClientStatusPanels(var ATop: Integer);
+var LIndex: Integer; LPanel: TDAIRegistrationPanel;
+begin
+  for LIndex := Low(FClientStatusPanels) to High(FClientStatusPanels) do
+  begin
+    LPanel := TDAIRegistrationPanel.Create(Self);
+    LPanel.Name := 'DAIClientStatusPanel' + IntToStr(LIndex);
+    LPanel.Parent := Self;
+    LPanel.SetBounds(24 + LIndex * 56, ATop, 50, 28);
+    LPanel.Caption := CRegistrationShortNames[LIndex];
+    LPanel.Font.Style := [fsBold];
+    LPanel.ParentBackground := False;
+    LPanel.StyleElements := [];
+    LPanel.BevelOuter := bvRaised;
+    LPanel.TabStop := True;
+    LPanel.Tag := LIndex;
+    LPanel.Cursor := crHandPoint;
+    LPanel.ShowHint := True;
+    LPanel.OnClick := ClientStatusClicked;
+    LPanel.OnKeyDown := ClientStatusKeyDown;
+    FClientStatusPanels[LIndex] := LPanel;
+    SetRegistrationPanel(LPanel, rpsInactive, '');
+  end;
+  Inc(ATop, 36);
+end;
+
+procedure TDAIOptionsFrame.UpdateClientStatusPanels(const AStatus: TJSONObject; const AReset: Boolean);
+var
+  LValue: TJSONValue;
+  LClients: TJSONArray;
+  LClient, LCodex: TJSONObject;
+  LIndex: Integer;
+  LState: TDAIRegistrationPanelState;
+  LId, LStatus, LHint, LWarning: string;
+  LRegistered, LLegacy: Boolean;
+begin
+  if AReset then
+    for LIndex := 0 to 8 do
+      SetRegistrationPanel(FClientStatusPanels[LIndex], rpsNotDetected,
+        CRegistrationLabels[LIndex] + sLineBreak + ClientRegistrationStatusText('not_detected'));
+  LClients := AStatus.GetValue<TJSONArray>('clients', nil);
+  if Assigned(LClients) then
+    for LValue in LClients do
+    begin
+      if not (LValue is TJSONObject) then Continue;
+      LClient := TJSONObject(LValue);
+      LId := LClient.GetValue<string>('id', '');
+      LIndex := IndexText(LId, CRegistrationClients);
+      if (LIndex < 0) or (LIndex > 8) then Continue;
+      LStatus := LClient.GetValue<string>('status', '');
+      LRegistered := LClient.GetValue<Boolean>('registered', (LStatus = 'registered') or (LStatus = 'configured'));
+      LState := rpsWarning;
+      LWarning := '';
+      if MatchText(LStatus, ['needs_update', 'conflict', 'missing_bridge', 'error']) then LState := rpsError
+      else if LStatus = 'not_detected' then LState := rpsNotDetected
+      else if MatchText(LStatus, ['manual_configuration', 'unsupported']) then LState := rpsInactive
+      else if LStatus = 'configured_pending' then LState := rpsWarning
+      else if MatchText(LStatus, ['registered', 'configured', 'unchanged']) then
+      begin
+        if LRegistered then LState := rpsCurrent else LState := rpsInactive;
+      end
+      else if MatchText(LStatus, ['not_registered', 'unregistered', 'removed']) then LState := rpsInactive;
+      if LClient.TryGetValue<TJSONObject>('codex', LCodex) then
+      begin
+        LLegacy := LCodex.GetValue<Boolean>('legacy_codex_entry_registered', False);
+        if LRegistered or LLegacy then
+        begin
+          if not LCodex.GetValue<Boolean>('bridge_exists', False) then
+          begin
+            LState := rpsError;
+            LWarning := ClientRegistrationStatusText('missing_bridge');
+          end;
+          if not LCodex.GetValue<Boolean>('skill_current', False) or LLegacy or
+            LCodex.GetValue<Boolean>('legacy_skill_registered', False) or
+            (LCodex.GetValue<Boolean>('skill_file_exists', False) and not LCodex.GetValue<Boolean>('skill_managed', False)) then
+          begin
+            if LWarning <> '' then LWarning := LWarning + sLineBreak;
+            LWarning := LWarning + DAIText('Delphi-Skill oder alte Registrierung prüfen; Neuregistrierung empfohlen.',
+              'Check the Delphi skill or legacy registration; registering again is recommended.',
+              'Vérifiez le skill Delphi ou l’ancienne inscription ; une réinscription est recommandée.',
+              'Delphiスキルまたは古い登録を確認してください。再登録をお勧めします。');
+          end;
+        end;
+        if (LCodex.GetValue<string>('codex_registration_error', '') <> '') or LCodex.GetValue<Boolean>('unmanaged_entry_present', False) then
+        begin
+          if LWarning <> '' then LWarning := LWarning + sLineBreak;
+          LWarning := LWarning + DAIText('Vorhandene Codex-Registrierung prüfen.', 'Check the existing Codex registration.',
+            'Vérifiez l’inscription Codex existante.', '既存のCodex登録を確認してください。');
+        end;
+        if (LWarning <> '') and (LState <> rpsError) then LState := rpsWarning;
+      end;
+      LHint := CRegistrationLabels[LIndex] + sLineBreak + ClientRegistrationStatusText(LStatus);
+      if LWarning <> '' then LHint := LHint + sLineBreak + LWarning;
+      if LClient.GetValue<string>('message', '') <> '' then LHint := LHint + sLineBreak + LClient.GetValue<string>('message');
+      SetRegistrationPanel(FClientStatusPanels[LIndex], LState, LHint);
+    end;
+  UpdateManualClientStatusPanels;
+end;
+
+procedure TDAIOptionsFrame.UpdateManualClientStatusPanels;
+
+  procedure ShowManual(const AIndex: Integer; const AActive: Boolean; const ALabel: string);
+  var LState: TDAIRegistrationPanelState; LHint: string;
+  begin
+    LState := rpsInactive;
+    if AActive then
+    begin
+      LState := rpsManual;
+      LHint := DAIText('Manuell eingerichtet (Bestätigung). DAI kann die Registrierung nicht automatisch prüfen.',
+        'Manually configured (acknowledged). DAI cannot verify the registration automatically.',
+        'Configuré manuellement (confirmé). DAI ne peut pas vérifier automatiquement l’inscription.',
+        '手動設定済み（確認済み）。DAIは登録を自動検証できません。');
+    end
+    else LHint := ClientRegistrationStatusText('not_registered');
+    SetRegistrationPanel(FClientStatusPanels[AIndex], LState, ALabel + sLineBreak + LHint);
+  end;
+
+begin
+  if not Assigned(FManualClientRegistrationCheckBox) then Exit;
+  ShowManual(3, FManualEigentCheckBox.Checked, 'Eigent');
+  ShowManual(5, FManualGeminiDesktopCheckBox.Checked, 'Gemini Desktop');
+  ShowManual(9, FManualClientRegistrationCheckBox.Checked, DAIText('Manuell', 'Manual', 'Manuel', '手動'));
+end;
+
+procedure TDAIOptionsFrame.ClientStatusClicked(Sender: TObject);
+var LIndex: Integer;
+begin
+  LIndex := TPanel(Sender).Tag;
+  if LIndex = 9 then
+  begin
+    if FManualClientRegistrationCheckBox.CanFocus then FManualClientRegistrationCheckBox.SetFocus;
+    Exit;
+  end;
+  FClientComboBox.ItemIndex := LIndex + 1;
+  ClientChanged(FClientComboBox);
+end;
+
+procedure TDAIOptionsFrame.ClientStatusKeyDown(Sender: TObject; var Key: Word; Shift: TShiftState);
+begin
+  if (Key = VK_RETURN) or (Key = VK_SPACE) then
+  begin
+    ClientStatusClicked(Sender);
+    Key := 0;
+  end;
+end;
+
+function TDAIOptionsFrame.SelectedManualClients: string;
+begin
+  Result := '';
+  if FManualEigentCheckBox.Checked then Result := 'eigent';
+  if FManualGeminiDesktopCheckBox.Checked then
+  begin
+    if Result <> '' then Result := Result + ';';
+    Result := Result + 'gemini-desktop';
+  end;
+end;
+
+procedure TDAIOptionsFrame.LoadManualClientsDraft(const AClients: string);
+begin
+  FManualEigentCheckBox.Checked := Pos(';eigent;', ';' + AClients + ';') > 0;
+  FManualGeminiDesktopCheckBox.Checked := Pos(';gemini-desktop;', ';' + AClients + ';') > 0;
+end;
+
+procedure TDAIOptionsFrame.ManualRegistrationChanged(Sender: TObject);
+begin
+  if FLoadingConnectionSettings then Exit;
+  FManualRegistrationDraft[FDisplayedSharedConnectionSettings] := FManualClientRegistrationCheckBox.Checked;
+  FManualClientsDraft[FDisplayedSharedConnectionSettings] := SelectedManualClients;
+  UpdateManualClientStatusPanels;
+end;
+
 procedure TDAIOptionsFrame.BuildControls;
 var
   LCategory: TDAIPermissionCategory;
@@ -753,6 +1111,9 @@ var
   LTop: Integer;
 begin
   LTop := 18;
+  NewLabel(Self, DAIText('Version', 'Version', 'Version', 'バージョン') + ' ' + CDAIVersion, 16, LTop);
+  Inc(LTop, 26);
+
   with NewLabel(Self, DAIText('KI-Client- und Skill-Registrierung', 'AI client and skill registration', 'Inscription des clients IA et du skill', 'AIクライアントとスキルの登録'), 16, LTop) do
   begin
     Name := 'DAIRegistrationHeading';
@@ -833,6 +1194,7 @@ begin
   FManualRegistrationButton.OnClick := ManualRegistrationClicked;
   Inc(LTop, 36);
 
+  BuildClientStatusPanels(LTop);
   FClientStatusMemo := NewStatusMemo('DAIClientStatusMemo', LTop, 736, 154);
   Inc(LTop, 164);
 
@@ -855,6 +1217,31 @@ begin
       'automatiquement qui sont obsolètes ou incorrectes restent visibles. Prend effet lors de l’enregistrement ou de l’inscription.',
     '選択した接続では、DAIボタンは「未登録」を無視します。自動検出された登録が古い場合や不正な場合の警告は引き続き表示されます。保存時または登録時に反映されます。');
   FManualClientRegistrationCheckBox.ShowHint := True;
+  Inc(LTop, 28);
+
+  FManualEigentCheckBox := TCheckBox.Create(Self);
+  FManualEigentCheckBox.Name := 'DAIManualEigentCheckBox';
+  FManualEigentCheckBox.Parent := Self;
+  FManualEigentCheckBox.SetBounds(24, LTop, 736, 24);
+  FManualEigentCheckBox.Caption := DAIText('Eigent manuell eingerichtet', 'Eigent configured manually',
+    'Eigent configuré manuellement', 'Eigentを手動設定済み');
+  Inc(LTop, 26);
+  FManualGeminiDesktopCheckBox := TCheckBox.Create(Self);
+  FManualGeminiDesktopCheckBox.Name := 'DAIManualGeminiDesktopCheckBox';
+  FManualGeminiDesktopCheckBox.Parent := Self;
+  FManualGeminiDesktopCheckBox.SetBounds(24, LTop, 736, 24);
+  FManualGeminiDesktopCheckBox.Caption := DAIText('Gemini Desktop manuell eingerichtet', 'Gemini Desktop configured manually',
+    'Gemini Desktop configuré manuellement', 'Gemini Desktopを手動設定済み');
+  FManualEigentCheckBox.Hint := DAIText('Eigene Bestätigung für die ausgewählte Verbindung; keine automatische Erkennung. Wird beim Speichern oder Registrieren übernommen.',
+    'Your acknowledgement for the selected connection; not detected automatically. Applied when saving or registering.',
+    'Votre confirmation pour la connexion sélectionnée ; aucune détection automatique. Appliquée lors de l’enregistrement ou de l’inscription.',
+    '選択した接続に対する手動確認です。自動検出ではありません。保存時または登録時に反映されます。');
+  FManualGeminiDesktopCheckBox.Hint := FManualEigentCheckBox.Hint;
+  FManualEigentCheckBox.ShowHint := True;
+  FManualGeminiDesktopCheckBox.ShowHint := True;
+  FManualClientRegistrationCheckBox.OnClick := ManualRegistrationChanged;
+  FManualEigentCheckBox.OnClick := ManualRegistrationChanged;
+  FManualGeminiDesktopCheckBox.OnClick := ManualRegistrationChanged;
   Inc(LTop, 42);
 
   LInfoLabel := NewLabel(
@@ -886,16 +1273,16 @@ begin
   end;
   Inc(LTop, 30);
 
-  NewLabel(Self, DAIText('Global', 'Global', 'Globales', 'グローバル'), 320, LTop + 4);
-  NewLabel(Self, DAIText('Aktuelles Projekt', 'Current project', 'Projet actuel', '現在のプロジェクト'), 548, LTop + 4);
-  Inc(LTop, 34);
-
   FProjectLabel := NewLabel(Self, '', 24, LTop);
   FProjectLabel.Width := 744;
   FProjectLabel.AutoSize := False;
   FProjectLabel.WordWrap := True;
   FProjectLabel.Height := 64;
   Inc(LTop, 72);
+
+  NewLabel(Self, DAIText('Global', 'Global', 'Globales', 'グローバル'), 320, LTop + 4);
+  NewLabel(Self, DAIText('Aktuelles Projekt', 'Current project', 'Projet actuel', '現在のプロジェクト'), 548, LTop + 4);
+  Inc(LTop, 34);
 
   for LCategory := Low(TDAIPermissionCategory) to High(TDAIPermissionCategory) do
     AddPermissionRow(Self, LCategory, LTop);
@@ -1650,9 +2037,13 @@ begin
       TDAISettings.Instance.ReadManualClientRegistration(FDisplayedSharedConnectionSettings);
     FManualRegistrationDraft[FDisplayedSharedConnectionSettings] := FManualRegistrationLoaded[FDisplayedSharedConnectionSettings];
     FManualClientRegistrationCheckBox.Checked := FManualRegistrationDraft[FDisplayedSharedConnectionSettings];
+    FManualClientsLoaded[FDisplayedSharedConnectionSettings] := TDAISettings.Instance.ReadManualClientRegistrations(FDisplayedSharedConnectionSettings);
+    FManualClientsDraft[FDisplayedSharedConnectionSettings] := FManualClientsLoaded[FDisplayedSharedConnectionSettings];
+    LoadManualClientsDraft(FManualClientsDraft[FDisplayedSharedConnectionSettings]);
   finally
     FLoadingConnectionSettings := False;
   end;
+  UpdateManualClientStatusPanels;
   RefreshPortReservationStatus;
 end;
 
@@ -1671,6 +2062,7 @@ begin
   FConnectionPortDraft[FDisplayedSharedConnectionSettings] := FPortEdit.Text;
   FConnectionTokenDraft[FDisplayedSharedConnectionSettings] := FTokenEdit.Text;
   FManualRegistrationDraft[FDisplayedSharedConnectionSettings] := FManualClientRegistrationCheckBox.Checked;
+  FManualClientsDraft[FDisplayedSharedConnectionSettings] := SelectedManualClients;
   FConnectionDraftAvailable[FDisplayedSharedConnectionSettings] := True;
   try
     if not FConnectionDraftAvailable[LShared] then
@@ -1687,12 +2079,19 @@ begin
       end;
       FManualRegistrationLoaded[LShared] := TDAISettings.Instance.ReadManualClientRegistration(LShared);
       FManualRegistrationDraft[LShared] := FManualRegistrationLoaded[LShared];
+      FManualClientsLoaded[LShared] := TDAISettings.Instance.ReadManualClientRegistrations(LShared);
+      FManualClientsDraft[LShared] := FManualClientsLoaded[LShared];
       FConnectionDraftAvailable[LShared] := True;
     end;
     FPortEdit.Text := FConnectionPortDraft[LShared];
     FTokenEdit.Text := FConnectionTokenDraft[LShared];
-    FManualClientRegistrationCheckBox.Checked := FManualRegistrationDraft[LShared];
-    FDisplayedSharedConnectionSettings := LShared;
+    FLoadingConnectionSettings := True;
+    try
+      FManualClientRegistrationCheckBox.Checked := FManualRegistrationDraft[LShared];
+      LoadManualClientsDraft(FManualClientsDraft[LShared]);
+      FDisplayedSharedConnectionSettings := LShared;
+    finally FLoadingConnectionSettings := False; end;
+    UpdateManualClientStatusPanels;
     RefreshPortReservationStatus;
   except
     // Keep the scope and its displayed credentials together after a failed preview.
@@ -1702,6 +2101,8 @@ begin
       FPortEdit.Text := FConnectionPortDraft[FDisplayedSharedConnectionSettings];
       FTokenEdit.Text := FConnectionTokenDraft[FDisplayedSharedConnectionSettings];
       FManualClientRegistrationCheckBox.Checked := FManualRegistrationDraft[FDisplayedSharedConnectionSettings];
+      LoadManualClientsDraft(FManualClientsDraft[FDisplayedSharedConnectionSettings]);
+      UpdateManualClientStatusPanels;
     finally
       FLoadingConnectionSettings := False;
     end;
@@ -1928,21 +2329,22 @@ begin
   finally
     LStatus.Free;
   end;
-  LStatus := TDAIClientRegistration.Status(SelectedClient);
+  LStatus := TDAIClientRegistration.Status('all');
   try
-    DisplayClientStatus(LStatus);
+    DisplayClientStatus(LStatus, True);
   finally
     LStatus.Free;
   end;
 end;
 
-procedure TDAIOptionsFrame.DisplayClientStatus(const AStatus: TJSONObject);
+procedure TDAIOptionsFrame.DisplayClientStatus(const AStatus: TJSONObject; const AResetPanels: Boolean);
 var
   LClient: TJSONValue;
   LClients: TJSONArray;
   LObject: TJSONObject;
   LText: string;
 begin
+  UpdateClientStatusPanels(AStatus, AResetPanels);
   FClientStatusMemo.Lines.BeginUpdate;
   try
     FClientStatusMemo.Clear;
@@ -1954,22 +2356,13 @@ begin
       if not (LClient is TJSONObject) then
         Continue;
       LObject := TJSONObject(LClient);
+      if SelectedClient <> 'all' then
+        if LObject.GetValue<string>('id', '') <> SelectedClient then Continue;
       LText := LObject.GetValue<string>('status', '');
-      if LText = 'registered' then LText := DAIText('registriert', 'registered', 'inscrit', '登録済み')
-      else if LText = 'unregistered' then LText := DAIText('deregistriert', 'unregistered', 'désinscrit', '登録解除済み')
-      else if LText = 'not_registered' then LText := DAIText('nicht registriert', 'not registered', 'non inscrit', '未登録')
-      else if LText = 'needs_update' then LText := DAIText('Registrierung muss aktualisiert werden', 'registration needs updating', 'inscription à mettre à jour', '登録の更新が必要')
-      else if LText = 'not_detected' then LText := DAIText('nicht erkannt', 'not detected', 'non détecté', '未検出')
-      else if LText = 'unsupported' then LText := DAIText('manuelle Einrichtung erforderlich', 'manual setup required', 'configuration manuelle requise', '手動設定が必要')
-      else if LText = 'manual_configuration' then LText := DAIText('manuelle Einrichtung erforderlich', 'manual setup required', 'configuration manuelle requise', '手動設定が必要')
-      else if LText = 'configured' then LText := DAIText('registriert', 'registered', 'inscrit', '登録済み')
-      else if LText = 'configured_pending' then LText := DAIText('registriert; Verwaltungsabschluss offen', 'registered; management finalization pending',
-        'inscrit ; finalisation de la gestion en attente', '登録済み。管理処理の完了待ち')
-      else if LText = 'removed' then LText := DAIText('deregistriert', 'unregistered', 'désinscrit', '登録解除済み')
-      else if LText = 'unchanged' then LText := DAIText('unverändert', 'unchanged', 'inchangé', '変更なし')
-      else if LText = 'conflict' then LText := DAIText('Konflikt', 'conflict', 'conflit', '競合')
-      else if LText = 'missing_bridge' then LText := DAIText('Delphi-Brücke fehlt', 'Delphi bridge missing', 'passerelle Delphi absente', 'Delphiブリッジがありません')
-      else if LText = 'error' then LText := DAIText('Fehler', 'error', 'erreur', 'エラー');
+      if MatchText(LText, ['manual_configuration', 'unsupported']) and LObject.GetValue<Boolean>('registered', False) then
+        LText := DAIText('manuell eingerichtet (bestätigt)', 'manually configured (acknowledged)',
+          'configuré manuellement (confirmé)', '手動設定済み（確認済み）')
+      else LText := ClientRegistrationStatusText(LText);
       FClientStatusMemo.Lines.Add(LObject.GetValue<string>('label', ''));
       AddIndentedLines(FClientStatusMemo.Lines, DAIText('Status: ', 'Status: ', 'État : ', '状態: ') + LText);
       LText := LObject.GetValue<string>('server_name', '');
@@ -2162,6 +2555,8 @@ begin
     TDAISettings.Instance.AllowIDEStartStop := FAllowIDEStartStopCheckBox.Checked;
   if FManualClientRegistrationCheckBox.Checked <> FManualRegistrationLoaded[FUseSharedConnectionSettingsCheckBox.Checked] then
     TDAISettings.Instance.ManualClientRegistration := FManualClientRegistrationCheckBox.Checked;
+  if SelectedManualClients <> FManualClientsLoaded[FUseSharedConnectionSettingsCheckBox.Checked] then
+    TDAISettings.Instance.ManualClientRegistrations := SelectedManualClients;
   try
     TDAISettings.Instance.Save;
   except
@@ -2238,8 +2633,9 @@ begin
 end;
 
 initialization
+  GOptionsWheelShuttingDown := False;
 
 finalization
-  ShutdownDAIOptionsWheelRouting;
+  TDAIOptionsFrame.Shutdown;
 
 end.

@@ -259,8 +259,8 @@ begin
     begin
       LMemo := AFrame.FindComponent(LName) as TMemo;
       Check(Assigned(LMemo) and LMemo.ReadOnly and LMemo.TabStop, 'Status text can receive focus and remains read-only');
-      Check((LMemo.BorderStyle = bsNone) and LMemo.ParentColor and (LMemo.Color = AFrame.Color),
-        'Status display remains borderless and follows the current options background');
+      Check((LMemo.BorderStyle = bsSingle) and LMemo.ParentColor and (LMemo.Color = AFrame.Color),
+        'Status display has a visible border and follows the current options background');
       Check(LMemo.WordWrap and (LMemo.ScrollBars = ssVertical), 'Long status text wraps and supports vertical scrolling');
       Check(not LMemo.WantTabs and not LMemo.WantReturns, 'Status text preserves Tab and dialog-key navigation');
       Check(Assigned(LMemo.OnKeyDown), 'Status text supports Ctrl+A explicitly');
@@ -1894,7 +1894,7 @@ begin
   end;
 end;
 
-procedure SaveOptionsPreview(const AHost: TForm; const AFrame: TDAIOptionsFrame; const APPI: Integer);
+procedure SaveOptionsPreview(const AHost: TForm; const AFrame: TDAIOptionsFrame; const APPI: Integer; const AName: string = '');
 var
   LBitmap: Vcl.Graphics.TBitmap;
   LPNG: TPngImage;
@@ -1934,7 +1934,7 @@ begin
         LPNG.Assign(LBitmap);
         LDirectory := IncludeTrailingPathDelimiter(ExtractFileDir(ParamStr(0))) + 'Preview';
         ForceDirectories(LDirectory);
-        LPNG.SaveToFile(IncludeTrailingPathDelimiter(LDirectory) + Format('options-%s-%dppi.png', [DAILanguageCode, APPI]));
+        LPNG.SaveToFile(IncludeTrailingPathDelimiter(LDirectory) + Format('%s-%dppi.png', [IfThen(AName = '', 'options-' + DAILanguageCode, AName), APPI]));
       finally
         LPNG.Free;
       end;
@@ -1943,6 +1943,195 @@ begin
     end;
   finally
     AHost.Visible := False;
+  end;
+end;
+
+procedure CheckClientStatusPanels;
+const
+  CNames: array[0..9] of string = ('Co', 'CC', 'CD', 'Ei', 'GC', 'GD', 'He', 'LM', 'OC', 'M');
+var
+  LHost: TForm;
+  LFrame: TDAIOptionsFrame;
+  LApplicationHandle: HWND;
+  LPanels: array[0..9] of TPanel;
+  LClients: TJSONArray;
+  LStatus, LCodex, LCodexInfo: TJSONObject;
+  LCombo: TComboBox;
+  LMemo: TMemo;
+  LEigent, LGemini, LManual, LScope: TCheckBox;
+  LIndex, LWrites: Integer;
+  LFailed: Boolean;
+
+  procedure AddClient(const AId, ALabel, AStatus: string; const ARegistered: Boolean);
+  begin
+    LClients.AddElement(TJSONObject.Create.AddPair('id', AId).AddPair('label', ALabel).AddPair('status', AStatus)
+      .AddPair('registered', TJSONBool.Create(ARegistered)));
+  end;
+
+  procedure Refresh;
+  begin
+    TDAIClientRegistration.StatusJSON := LStatus.ToJSON;
+    LFrame.RefreshRegistrationStatus;
+  end;
+
+  procedure SetCodexState(const AState: string);
+  begin
+    LCodex.RemovePair('status').Free;
+    LCodex.AddPair('status', AState);
+    Refresh;
+  end;
+
+  procedure Discover;
+  var I: Integer;
+  begin
+    for I := 0 to 9 do
+      LPanels[I] := LFrame.FindComponent('DAIClientStatusPanel' + IntToStr(I)) as TPanel;
+    LEigent := LFrame.FindComponent('DAIManualEigentCheckBox') as TCheckBox;
+    LGemini := LFrame.FindComponent('DAIManualGeminiDesktopCheckBox') as TCheckBox;
+    LManual := ManualRegistrationControl(LFrame);
+    LScope := SharedConnectionControl(LFrame);
+    LCombo := LFrame.FindComponent('DAIClientComboBox') as TComboBox;
+    LMemo := LFrame.FindComponent('DAIClientStatusMemo') as TMemo;
+  end;
+
+begin
+  TestStage := 'ClientStatusPanels';
+  TDAIRuntime.Reset;
+  TDAISettings.Reset;
+  TDAIPermissionManager.Reset;
+  TDAIClientRegistration.RegisterCount := 0;
+  TDAIClientRegistration.UnregisterCount := 0;
+  LHost := TForm.CreateNew(nil);
+  LFrame := nil;
+  LStatus := TJSONObject.Create;
+  LClients := TJSONArray.Create;
+  LStatus.AddPair('clients', LClients);
+  AddClient('codex', 'Codex', 'needs_update', True);
+  AddClient('claude-code', 'Claude Code', 'registered', True);
+  AddClient('claude-desktop', 'Claude Desktop', 'not_detected', False);
+  AddClient('eigent', 'Eigent', 'manual_configuration', False);
+  AddClient('gemini', 'Gemini CLI', 'configured_pending', True);
+  AddClient('gemini-desktop', 'Gemini Desktop', 'manual_configuration', False);
+  AddClient('hermes', 'Hermes', 'unchanged', True);
+  AddClient('lm-studio', 'LM Studio', 'unchanged', False);
+  AddClient('openclaw', 'OpenClaw', 'conflict', False);
+  LCodex := LClients.Items[0] as TJSONObject;
+  LApplicationHandle := Application.Handle;
+  try
+    Application.Handle := LHost.Handle;
+    LHost.ClientWidth := 820;
+    LHost.ClientHeight := 600;
+    TDAIClientRegistration.StatusJSON := LStatus.ToJSON;
+    LFrame := TDAIOptionsFrame.Create(LHost);
+    LFrame.Parent := LHost;
+    LFrame.LoadFromSettings;
+    Discover;
+    for LIndex := 0 to 9 do
+    begin
+      Check(Assigned(LPanels[LIndex]), 'All ten client fields exist');
+      Check(LPanels[LIndex].Caption = CNames[LIndex], 'Client abbreviations retain the requested order');
+      Check(LPanels[LIndex].Top + LPanels[LIndex].Height <= LMemo.Top, 'Every field sits above the details');
+      Check(LPanels[LIndex].TabStop and (LPanels[LIndex].Hint <> ''), 'Status fields are keyboard reachable with textual status hints');
+      Check(not (seClient in LPanels[LIndex].StyleElements), 'VCL styles cannot replace semantic status colors');
+      if LIndex > 0 then
+      begin
+        Check(LPanels[LIndex].Top = LPanels[0].Top, 'All fields stay in one compact row');
+        Check(LPanels[LIndex - 1].Left + LPanels[LIndex - 1].Width < LPanels[LIndex].Left, 'Fields never overlap');
+      end;
+    end;
+    Check(LPanels[9].Left + LPanels[9].Width <= LMemo.Left + LMemo.Width, 'The overview fits inside the existing detail width');
+    Check(LPanels[0].Color = TColor(RGB(235,110,110)), 'Required Codex update is red');
+    Check(LPanels[1].Color = TColor(RGB(130,210,140)), 'An existing current registration is green');
+    Check(LPanels[2].Color = clGray, 'An undetected client is dark gray');
+    Check((LPanels[3].Color = clSilver) and (LPanels[5].Color = clSilver), 'Manual-only clients start inactive, without invented registration');
+    Check(LPanels[4].Color = TColor(RGB(255,220,100)), 'Pending administrative finalization is yellow');
+    Check(LPanels[6].Color = TColor(RGB(130,210,140)), 'Unchanged existing registration remains green');
+    Check(LPanels[7].Color = clSilver, 'Unchanged removal never becomes green');
+    Check(LPanels[8].Color = TColor(RGB(235,110,110)), 'Conflict takes priority over missing client detection');
+    SetCodexState('registered');
+    Check(LPanels[0].Color = TColor(RGB(130,210,140)), 'A new successful registration clears the previous red state');
+    LCodexInfo := TJSONObject.Create.AddPair('bridge_exists', TJSONBool.Create(True)).AddPair('skill_current', TJSONBool.Create(False));
+    LCodex.AddPair('codex', LCodexInfo);
+    Refresh;
+    Check((LPanels[0].Color = TColor(RGB(255,220,100))) and (Pos('Skill', LPanels[0].Hint) > 0), 'An outdated skill has a yellow explanation');
+    LCodexInfo.RemovePair('bridge_exists').Free;
+    LCodexInfo.AddPair('bridge_exists', TJSONBool.Create(False));
+    Refresh;
+    Check((LPanels[0].Color = TColor(RGB(235,110,110))) and (Pos('Brücke fehlt', LPanels[0].Hint) > 0),
+      'A missing bridge is red and retains its reason alongside the skill warning');
+    SetCodexState('needs_update');
+    Check(LPanels[0].Color = TColor(RGB(235,110,110)), 'A minor skill warning cannot hide the required update');
+    LCodex.RemovePair('codex').Free;
+    SetCodexState('registered');
+    EditControl(LFrame, True).Text := ' 7457 ';
+    EditControl(LFrame, False).Text := ' synthetic-status-panel-draft ';
+    LPanels[0].OnClick(LPanels[0]);
+    Check((LCombo.ItemIndex = 1) and (LMemo.Lines[0] = 'Codex') and (Pos('Claude', LMemo.Text) = 0), 'Clicking a field selects only its details');
+    Check((LPanels[1].Color = TColor(RGB(130,210,140))) and (LPanels[4].Color = TColor(RGB(255,220,100))), 'Filtering details preserves the other summary states');
+    Check(TDAIClientRegistration.LastStatusClient = 'all', 'A refresh obtains a complete overview, even with filtered details');
+    LPanels[6].HandleNeeded;
+    SendMessage(LPanels[6].Handle, WM_KEYDOWN, VK_RETURN, 0);
+    Check((LCombo.ItemIndex = 7) and (LMemo.Lines[0] = 'Hermes'), 'Enter selects a client through the real panel key handler');
+    Check((EditControl(LFrame, True).Text = ' 7457 ') and (EditControl(LFrame, False).Text = ' synthetic-status-panel-draft '),
+      'Choosing details preserves unsaved connection drafts');
+    LManual.Checked := True;
+    Check((LPanels[9].Color = TColor(RGB(110,180,240))) and (LPanels[3].Color = clSilver) and (LPanels[5].Color = clSilver),
+      'General manual acknowledgement does not claim either manual-only client is registered');
+    LManual.Checked := False;
+    LEigent.Checked := True;
+    Check((LPanels[3].Color = TColor(RGB(110,180,240))) and (LPanels[5].Color = clSilver) and (LPanels[9].Color = clSilver),
+      'Each individual manual acknowledgement has its own blue field');
+    Check(TDAISettings.Instance.ManualClientRegistrations = '', 'Checking a manual client only changes the options draft');
+    TDAISettings.Instance.SavedManualClientRegistrations[False] := 'gemini-desktop';
+    LScope.Checked := False;
+    Check(not LEigent.Checked and LGemini.Checked, 'Other connection scope loads its separate client confirmations');
+    LScope.Checked := True;
+    Check(LEigent.Checked and not LGemini.Checked, 'Switching back restores the unsaved per-client draft');
+    CheckNoPersistence;
+    SaveOptionsPreview(LHost, LFrame, 96, 'registration-states');
+    SaveOptionsPreview(LHost, LFrame, 192, 'registration-states');
+    FreeAndNil(LFrame);
+    LFrame := TDAIOptionsFrame.Create(LHost);
+    LFrame.Parent := LHost;
+    LFrame.LoadFromSettings;
+    Discover;
+    Check(not LEigent.Checked and not LGemini.Checked, 'Cancelling the page discards only its unsaved confirmations');
+    LEigent.Checked := True;
+    LFrame.StoreToSettings;
+    Check(TDAISettings.Instance.SavedManualClientRegistrations[True] = 'eigent', 'Saving persists the acknowledged client in the selected scope');
+    Check(TDAISettings.Instance.SavedManualClientRegistrations[False] = 'gemini-desktop', 'Saving preserves the other scope');
+    LEigent.Checked := False;
+    LGemini.Checked := True;
+    TDAISettings.Instance.FailSave := True;
+    LFailed := False;
+    try LFrame.StoreToSettings; except on E: Exception do LFailed := True; end;
+    Check(LFailed and (TDAISettings.Instance.ManualClientRegistrations = 'eigent'), 'Failed save discards staged effective changes');
+    Check(not LEigent.Checked and LGemini.Checked, 'Failed save retains the visible draft for retry');
+    TDAISettings.Instance.FailSave := False;
+    LFrame.StoreToSettings;
+    Check(TDAISettings.Instance.ManualClientRegistrations = 'gemini-desktop', 'Retry stores the intended confirmation');
+    LWrites := TDAISettings.Instance.ManualClientsWriteCount;
+    TDAISettings.Instance.SavedManualClientRegistrations[True] := 'eigent';
+    LFrame.StoreToSettings;
+    Check(TDAISettings.Instance.ManualClientsWriteCount = LWrites, 'An untouched draft does not overwrite external changes');
+    Check(LEigent.Checked and not LGemini.Checked and (LPanels[3].Color = TColor(RGB(110,180,240))), 'Successful reload shows the externally changed acknowledgement');
+    LCombo.ItemIndex := 1;
+    TDAIClientRegistration.UnregisterJSON := '{"clients":[{"id":"codex","label":"Codex","status":"unchanged","registered":false}]}';
+    ButtonControl(LFrame, 'Deregistrieren').Click;
+    Check(LPanels[0].Color = clSilver, 'Action result cannot paint an unchanged removal green after the fresh inventory');
+    LCombo.ItemIndex := 4;
+    TDAIClientRegistration.StatusJSON := '{"clients":[{"id":"eigent","label":"Eigent","status":"manual_configuration","registered":true}]}';
+    LFrame.RefreshRegistrationStatus;
+    Check(Pos('manuell eingerichtet (bestätigt)', LMemo.Text) > 0, 'Confirmed manual client details agree with the explicit acknowledgement');
+    Check(TDAIClientRegistration.RegisterCount = 0, 'Viewing or acknowledging fields never registers a client');
+    Check(TDAIClientRegistration.UnregisterCount = 1, 'Only the explicit Unregister action changes registrations');
+  finally
+    TDAIClientRegistration.StatusJSON := '';
+    TDAIClientRegistration.UnregisterJSON := '';
+    LFrame.Free;
+    Application.Handle := LApplicationHandle;
+    LHost.Free;
+    LStatus.Free;
   end;
 end;
 
@@ -1990,7 +2179,7 @@ begin
   LStatusClients := TJSONArray.Create;
   LStatus.AddPair('clients', LStatusClients);
   LStatusClients.AddElement(TJSONObject.Create
-    .AddPair('label', 'Codex').AddPair('status', 'registered').AddPair('server_name', 'dai_bds37_0')
+    .AddPair('id', 'codex').AddPair('label', 'Codex').AddPair('status', 'registered').AddPair('server_name', 'dai_bds37_0')
     .AddPair('launcher_server', 'dai_bds37_0_start').AddPair('path', 'C:\Synthetic\日本語\client.json')
     .AddPair('message', 'Original Unicode ✓'));
   TDAIClientRegistration.StatusJSON := LStatus.ToJSON;
@@ -2303,82 +2492,131 @@ begin
   inherited;
 end;
 
-procedure CheckQueuedWheelTeardown;
+procedure CheckQueuedOptionsWheel;
 const
   CWheelDown = WPARAM($FF880000);
 var
   LHost: TForm;
   LTree: TWheelHitTestTree;
+  LViewport: TScrollBox;
+  LPanel: TPanel;
   LFrame: TDAIOptionsFrame;
+  LCombo: TComboBox;
+  LMemo: TMemo;
   LAppHandle: HWND;
-  LFramePoint, LTreePoint, LOrigin: TPoint;
-  LClip, LTreeClip: HRGN;
+  LOrigin, LFramePoint, LGutterPoint, LTreePoint, LComboPoint, LMemoPoint: TPoint;
+  LClip, LPart: HRGN;
+  LMsg: TMsg;
+  LWheelLines: Cardinal;
   LHitTests: Integer;
 
-  procedure ExpectWheelTarget(const APoint: TPoint; const ATarget: HWND);
-  var
-    LMsg: TMsg;
+  procedure AddPoint(const P: TPoint);
   begin
-    Check(PostMessage(LTree.Handle, WM_MOUSEWHEEL, CWheelDown, LPARAM(MakeLong(Word(APoint.X), Word(APoint.Y)))),
-      'Wheel teardown probe queues a native message');
-    Check(PeekMessage(LMsg, 0, WM_MOUSEWHEEL, WM_MOUSEWHEEL, PM_REMOVE), 'Wheel teardown probe retrieves the native message');
-    Check(LMsg.hwnd = ATarget, 'The queued wheel message reaches the expected window');
+    LPart := CreateRectRgn(P.X - LOrigin.X, P.Y - LOrigin.Y,
+      P.X - LOrigin.X + 2, P.Y - LOrigin.Y + 2);
+    CombineRgn(LClip, LClip, LPart, RGN_OR);
+    DeleteObject(LPart);
+  end;
+
+  procedure QueueWheel(const P: TPoint);
+  begin
+    Check(PostMessage(LTree.Handle, WM_MOUSEWHEEL, CWheelDown,
+      LPARAM(MakeLong(Word(P.X), Word(P.Y)))), 'Outer wheel probe queues a native message');
+  end;
+
+  procedure ExpectWheelTarget(const P: TPoint; const ATarget: HWND; const AMessage: UINT = WM_MOUSEWHEEL);
+  begin
+    QueueWheel(P);
+    Check(PeekMessage(LMsg, 0, WM_MOUSEWHEEL, WM_MOUSEWHEEL, PM_REMOVE), 'The probe retrieves a native wheel message');
+    Check((LMsg.message = AMessage) and (LMsg.hwnd = ATarget), 'The queued wheel message reaches the expected window');
   end;
 
   procedure CreateFrame;
   begin
     LFrame := TDAIOptionsFrame.Create(LHost);
-    LFrame.Parent := LHost;
+    LFrame.Parent := LPanel;
     LFrame.HandleNeeded;
   end;
 
 begin
-  TestStage := 'QueuedWheelTeardown';
+  TestStage := 'QueuedOptionsWheel';
   LAppHandle := Application.Handle;
   LHost := TForm.CreateNew(nil);
   try
     LHost.BorderStyle := bsNone;
     LHost.Position := poDesigned;
-    LHost.SetBounds(12, 12, 650, 320);
+    LHost.SetBounds(12, 12, 1000, 360);
     LHost.AutoScroll := False;
     Application.Handle := LHost.Handle;
     LTree := TWheelHitTestTree.Create(LHost);
     LTree.Parent := LHost;
-    LTree.Width := 100;
-    LTree.Align := alLeft;
+    LTree.SetBounds(0, 0, 100, 320);
+    LViewport := TScrollBox.Create(LHost);
+    LViewport.Parent := LHost;
+    LViewport.SetBounds(100, 0, 880, 320);
+    LViewport.AutoScroll := True;
+    LPanel := TPanel.Create(LHost);
+    LPanel.Parent := LViewport;
+    LPanel.SetBounds(0, 0, 830, 2200);
     CreateFrame;
-    LFramePoint := LFrame.ClientToScreen(Point(5, 5));
+    LCombo := LFrame.FindComponent('DAIClientComboBox') as TComboBox;
+    LMemo := LFrame.FindComponent('DAIClientStatusMemo') as TMemo;
+    LCombo.HandleNeeded;
+    LMemo.HandleNeeded;
+    LFramePoint := LFrame.ClientToScreen(Point(818, 180));
+    LGutterPoint := LViewport.ClientToScreen(Point(840, 180));
     LTreePoint := LTree.ClientToScreen(Point(10, 10));
+    LComboPoint := LCombo.ClientToScreen(Point(10, 10));
+    // Hit the non-client border too: a memo's wheel must remain local there.
+    LMemoPoint := LMemo.ClientToScreen(Point(0, 10));
+    Dec(LMemoPoint.X);
     LOrigin := LHost.ClientToScreen(Point(0, 0));
-    // Two tiny visible points allow WindowFromPoint to run a real hit test without activating the fixture.
-    LClip := CreateRectRgn(LFramePoint.X - LOrigin.X, LFramePoint.Y - LOrigin.Y,
-      LFramePoint.X - LOrigin.X + 2, LFramePoint.Y - LOrigin.Y + 2);
-    LTreeClip := CreateRectRgn(LTreePoint.X - LOrigin.X, LTreePoint.Y - LOrigin.Y,
-      LTreePoint.X - LOrigin.X + 2, LTreePoint.Y - LOrigin.Y + 2);
-    CombineRgn(LClip, LClip, LTreeClip, RGN_OR);
-    DeleteObject(LTreeClip);
+    LClip := CreateRectRgn(0, 0, 0, 0);
+    AddPoint(LFramePoint);
+    AddPoint(LGutterPoint);
+    AddPoint(LTreePoint);
+    AddPoint(LComboPoint);
+    AddPoint(LMemoPoint);
     if SetWindowRgn(LHost.Handle, LClip, False) = 0 then
     begin
       DeleteObject(LClip);
-      Check(False, 'Wheel teardown probe clips the fixture window');
+      Check(False, 'Outer wheel probe clips the fixture window');
     end;
     SetWindowLongPtr(LHost.Handle, GWL_EXSTYLE, GetWindowLongPtr(LHost.Handle, GWL_EXSTYLE) or WS_EX_NOACTIVATE or WS_EX_TOOLWINDOW);
     SetWindowPos(LHost.Handle, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOSIZE or SWP_NOMOVE or SWP_NOACTIVATE);
     LHost.Visible := True;
-    Check(WindowFromPoint(LFramePoint) = LFrame.Handle, 'Wheel teardown probe can hit the frame');
-    Check(WindowFromPoint(LTreePoint) = LTree.Handle, 'Wheel teardown probe can hit the tree');
-    ExpectWheelTarget(LFramePoint, LFrame.Handle);
+    Check(WindowFromPoint(LFramePoint) = LFrame.Handle, 'Outer wheel probe hits frame whitespace');
+    Check(WindowFromPoint(LGutterPoint) = LViewport.Handle, 'Outer wheel probe hits viewport gutter');
+    Check(WindowFromPoint(LTreePoint) = LTree.Handle, 'Wheel probe hits the options tree');
+    Check(WindowFromPoint(LComboPoint) = LCombo.Handle, 'Outer wheel probe hits combo');
+    Check(WindowFromPoint(LMemoPoint) = LMemo.Handle, 'Outer wheel probe hits memo border');
+    Check(LViewport.VertScrollBar.Range > LViewport.ClientHeight, 'Outer viewport has a scrollable range');
+    Check(LFrame.VertScrollBar.Range <= LFrame.ClientHeight, 'The full-height frame relies on the outer viewport');
+    ExpectWheelTarget(LComboPoint, LCombo.Handle);
+    ExpectWheelTarget(LMemoPoint, LMemo.Handle);
+    Check(SystemParametersInfo(SPI_GETWHEELSCROLLLINES, 0, @LWheelLines, 0), 'Windows wheel scroll preference can be read');
+    if LWheelLines <> 0 then
+    begin
+      QueueWheel(LFramePoint);
+      Application.ProcessMessages;
+      Check(LViewport.VertScrollBar.Position > 0, 'Wheel over frame whitespace scrolls outer viewport');
+      LViewport.VertScrollBar.Position := 0;
+      QueueWheel(LGutterPoint);
+      Application.ProcessMessages;
+      Check(LViewport.VertScrollBar.Position > 0, 'Wheel over viewport gutter scrolls outer viewport');
+    end;
+
+    LViewport.VertScrollBar.Position := 0;
     LHitTests := LTree.HitTests;
     ExpectWheelTarget(LTreePoint, LTree.Handle);
     Check(LTree.HitTests > LHitTests, 'An active hook hit-tests the mouse even outside the frame');
-
     FreeAndNil(LFrame);
     LHitTests := LTree.HitTests;
     ExpectWheelTarget(LTreePoint, LTree.Handle);
     Check(LTree.HitTests = LHitTests, 'Freeing the last frame removes the Windows hook');
 
     CreateFrame;
-    ExpectWheelTarget(LFramePoint, LFrame.Handle);
+    ExpectWheelTarget(LFramePoint, LFrame.Handle, WM_DAI_OPTIONS_WHEEL);
     ShutdownDAIOptionsWheelRouting;
     LHitTests := LTree.HitTests;
     ExpectWheelTarget(LFramePoint, LTree.Handle);
@@ -2391,7 +2629,7 @@ begin
     LHitTests := LTree.HitTests;
     ExpectWheelTarget(LFramePoint, LTree.Handle);
     ExpectWheelTarget(LTreePoint, LTree.Handle);
-    Check(LTree.HitTests = LHitTests, 'An options frame cannot reinstall the hook during shutdown');
+    Check(LTree.HitTests = LHitTests, 'A recreated frame cannot reinstall the hook during shutdown');
   finally
     LHost.Visible := False;
     Application.Handle := LAppHandle;
@@ -2412,9 +2650,10 @@ begin
     CheckPermissionColumns;
     CheckRegistrationHealthRefresh;
     CheckManualRegistrationOptions;
+    CheckClientStatusPanels;
     CheckOptionsScrolling;
     CheckOptionsLanguages;
-    CheckQueuedWheelTeardown;
+    CheckQueuedOptionsWheel;
     Writeln('PASS: ', CheckCount, ' native options-frame UI checks');
   except
     on E: Exception do

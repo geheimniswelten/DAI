@@ -1,0 +1,21 @@
+﻿package DAI.Options.UnloadProbe;
+{$RUNONLY}
+requires rtl, vcl;
+contains
+  DAI.Options.PackageProbe in 'DAI.Options.PackageProbe.pas',
+  h5u.DAI.Clients.Registration in 'h5u.DAI.Clients.Registration.pas',
+  h5u.DAI.Codex.Registration in 'h5u.DAI.Codex.Registration.pas',
+  h5u.DAI.IDE.Toolbar in 'h5u.DAI.IDE.Toolbar.pas',
+  h5u.DAI.MCP.Tools in 'h5u.DAI.MCP.Tools.pas',
+  h5u.DAI.OTA.Helpers in 'h5u.DAI.OTA.Helpers.pas',
+  h5u.DAI.Permissions.Dialog in 'h5u.DAI.Permissions.Dialog.pas',
+  h5u.DAI.Permissions.Manager in 'h5u.DAI.Permissions.Manager.pas',
+  h5u.DAI.PortReservations in 'h5u.DAI.PortReservations.pas',
+  h5u.DAI.Runtime in 'h5u.DAI.Runtime.pas',
+  h5u.DAI.Registry.Editor in 'h5u.DAI.Registry.Editor.pas',
+  h5u.DAI.Settings in 'h5u.DAI.Settings.pas',
+  h5u.DAI.Consts in '..\..\Source\h5u.DAI.Consts.pas',
+  h5u.DAI.Localization in '..\..\Source\h5u.DAI.Localization.pas',
+  h5u.DAI.Types in '..\..\Source\h5u.DAI.Types.pas',
+  h5u.DAI.Options.Frame in '..\..\Source\h5u.DAI.Options.Frame.pas';
+end.

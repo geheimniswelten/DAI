@@ -13,6 +13,7 @@ type
     UseSharedConnectionSettings: Boolean;
     RegistryRoot: string;
     SaveCount: Integer;
+    ManualClientRegistrations: string;
     class function Instance: TDAISettings; static;
     procedure Save;
     procedure RefreshConnectionSettings;

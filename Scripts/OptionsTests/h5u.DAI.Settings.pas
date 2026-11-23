@@ -14,6 +14,11 @@ type
     FManualClientRegistration: Boolean;
     FManualRegistrationPending: Boolean;
     FManualRegistrationShared: Boolean;
+    FManualClients: string;
+    FManualClientsPending: Boolean;
+    FManualClientsShared: Boolean;
+    function GetManualClientRegistrations: string;
+    procedure SetManualClientRegistrations(const AValue: string);
     function GetManualClientRegistration: Boolean;
     procedure SetManualClientRegistration(const ARegistered: Boolean);
     function GetAllowIDEStartStop: Boolean;
@@ -39,6 +44,8 @@ type
     DiscardCount: Integer;
     FailSave: Boolean;
     SavedManualClientRegistration: array[Boolean] of Boolean;
+    SavedManualClientRegistrations: array[Boolean] of string;
+    ManualClientsWriteCount: Integer;
     ManualRegistrationReadCount: Integer;
     ManualRegistrationWriteCount: Integer;
     ManualRegistrationDiscardCount: Integer;
@@ -55,6 +62,8 @@ type
     procedure DiscardLifecycleChange;
     procedure DiscardManualRegistrationChange;
     function ReadManualClientRegistration(const AShared: Boolean): Boolean;
+    function ReadManualClientRegistrations(const AShared: Boolean): string;
+    property ManualClientRegistrations: string read GetManualClientRegistrations write SetManualClientRegistrations;
     property ManualClientRegistration: Boolean read GetManualClientRegistration write SetManualClientRegistration;
     property AllowIDEStartStop: Boolean read GetAllowIDEStartStop write SetAllowIDEStartStop;
   end;
@@ -97,6 +106,26 @@ procedure TDAISettings.DiscardManualRegistrationChange;
 begin
   Inc(ManualRegistrationDiscardCount);
   FManualRegistrationPending := False;
+  FManualClientsPending := False;
+end;
+
+function TDAISettings.ReadManualClientRegistrations(const AShared: Boolean): string;
+begin
+  if FailManualRegistrationRead then raise Exception.Create('Synthetic manual-registration-preview failure');
+  Result := SavedManualClientRegistrations[AShared];
+end;
+
+function TDAISettings.GetManualClientRegistrations: string;
+begin
+  if FManualClientsPending and (FManualClientsShared = UseSharedConnectionSettings) then Exit(FManualClients);
+  Result := SavedManualClientRegistrations[UseSharedConnectionSettings];
+end;
+
+procedure TDAISettings.SetManualClientRegistrations(const AValue: string);
+begin
+  FManualClients := AValue;
+  FManualClientsShared := UseSharedConnectionSettings;
+  FManualClientsPending := True;
 end;
 
 function TDAISettings.ReadManualClientRegistration(const AShared: Boolean): Boolean;
@@ -173,6 +202,12 @@ begin
   FInstance.ManualRegistrationWriteCount := 0;
   FInstance.ManualRegistrationDiscardCount := 0;
   FInstance.FailManualRegistrationRead := False;
+  FInstance.FManualClients := '';
+  FInstance.FManualClientsPending := False;
+  FInstance.FManualClientsShared := True;
+  FInstance.SavedManualClientRegistrations[False] := '';
+  FInstance.SavedManualClientRegistrations[True] := '';
+  FInstance.ManualClientsWriteCount := 0;
 end;
 
 procedure TDAISettings.RefreshConnectionSettings;
@@ -208,6 +243,12 @@ begin
     SavedManualClientRegistration[FManualRegistrationShared] := FManualClientRegistration;
     Inc(ManualRegistrationWriteCount);
     FManualRegistrationPending := False;
+  end;
+  if FManualClientsPending then
+  begin
+    SavedManualClientRegistrations[FManualClientsShared] := FManualClients;
+    Inc(ManualClientsWriteCount);
+    FManualClientsPending := False;
   end;
   SavedConnectionAvailable[UseSharedConnectionSettings] := True;
   SavedConnectionPort[UseSharedConnectionSettings] := Port;
