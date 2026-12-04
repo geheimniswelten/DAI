@@ -13,16 +13,19 @@ if ([string]::IsNullOrWhiteSpace($BdsRoot)) {
 $projectRoot = Split-Path -Parent $PSScriptRoot
 $sourceDirectory = Join-Path $projectRoot 'Source'
 $sourcePath = Join-Path $sourceDirectory 'h5u.DAI.MCP.Tools.pas'
+$catalogPath = Join-Path $sourceDirectory 'h5u.DAI.MCP.Catalog.pas'
 $sourceText = [IO.File]::ReadAllText($sourcePath)
+$catalogText = [IO.File]::ReadAllText($catalogPath)
 $sourceHash = (Get-FileHash -LiteralPath $sourcePath -Algorithm SHA256).Hash
+$catalogHash = (Get-FileHash -LiteralPath $catalogPath -Algorithm SHA256).Hash
 $fixtureDirectory = Join-Path $PSScriptRoot 'SearchDispatchTests'
 $generatedDirectory = Join-Path $projectRoot 'Build\Tests-SearchDispatch-ProductionBranch'
 $utf8Bom = [Text.UTF8Encoding]::new($true)
 $crlf = "`r`n"
 $toolNames = @('source_search', 'directory_files_list', 'project_directory_files_list', 'reference_files_list')
 
-function Extract-One([string]$pattern, [string]$description) {
-    $matchesFound = [regex]::Matches($sourceText, $pattern,
+function Extract-One([string]$pattern, [string]$description, [string]$content = $sourceText) {
+    $matchesFound = [regex]::Matches($content, $pattern,
         [Text.RegularExpressions.RegexOptions]::Singleline -bor [Text.RegularExpressions.RegexOptions]::Multiline)
     if ($matchesFound.Count -ne 1) {
         throw "Expected exactly one production $description; found $($matchesFound.Count)."
@@ -36,7 +39,8 @@ function Extract-One([string]$pattern, [string]$description) {
 $helpers = @()
 foreach ($helperName in @('JsonObjectFromText', 'AddTool', 'ArgumentString', 'StrictArgumentString', 'ArgumentBoolean',
         'StrictArgumentBoolean', 'ArgumentInteger', 'ArgumentStringArray', 'RequirePermission', 'RequireFileReadPermission', 'DirectoryFilesResult', 'DirectoryFilesSchema')) {
-    $helpers += Extract-One "(?<body>^(?:function|procedure) $helperName\(.*?^end;\r\n)" $helperName
+    $helperSource = if ($helperName -in @('JsonObjectFromText', 'AddTool', 'DirectoryFilesSchema')) { $catalogText } else { $sourceText }
+    $helpers += Extract-One "(?<body>^(?:function|procedure) $helperName\(.*?^end;\r\n)" $helperName $helperSource
 }
 $branches = @()
 $schemas = @()
@@ -44,10 +48,10 @@ foreach ($toolName in $toolNames) {
     $branches += Extract-One "(?<body>^  if SameText\(AName, '$toolName'\) then\r\n.*?^  end;\r\n)" "$toolName branch"
     if ($toolName -eq 'source_search') {
         # Keep both compiler branches, including the final IFEND directive.
-        $schemas += Extract-One '(?<body>^  AddTool\(Result, ''source_search'',.*?^    \{\$IFEND\}\r\n)' "$toolName schema"
+        $schemas += Extract-One '(?<body>^  AddTool\(Result, ''source_search'',.*?^    \{\$IFEND\}\r\n)' "$toolName schema" $catalogText
     }
     else {
-        $schemas += Extract-One "(?<body>^  AddTool\(\s*Result,\s*'$toolName',.*?\);\r\n)" "$toolName schema"
+        $schemas += Extract-One "(?<body>^  AddTool\(\s*Result,\s*'$toolName',.*?\);\r\n)" "$toolName schema" $catalogText
     }
 }
 $branchText = $branches -join $crlf
@@ -142,7 +146,7 @@ foreach ($region in @($helpers) + @($branches) + @($schemas)) {
 }
 New-Item -ItemType Directory -Force -Path $generatedDirectory | Out-Null
 [IO.File]::WriteAllText((Join-Path $generatedDirectory 'DAI.SearchDispatch.ProductionBranch.pas'), $generatedText, $utf8Bom)
-[IO.File]::WriteAllText((Join-Path $generatedDirectory 'production-source.sha256'), "$sourceHash  $sourcePath$crlf", $utf8Bom)
+[IO.File]::WriteAllText((Join-Path $generatedDirectory 'production-source.sha256'), "$sourceHash  $sourcePath$crlf$catalogHash  $catalogPath$crlf", $utf8Bom)
 
 # Use the actual production plan record, rather than duplicating its fields in a stub.
 $planPath = Join-Path $sourceDirectory 'h5u.DAI.OTA.Search.pas'
@@ -219,7 +223,8 @@ foreach ($currentPlatform in $platforms) {
         $testProcess.Dispose()
     }
 }
-if ((Get-FileHash -LiteralPath $sourcePath -Algorithm SHA256).Hash -ne $sourceHash) {
+if ((Get-FileHash -LiteralPath $sourcePath -Algorithm SHA256).Hash -ne $sourceHash -or
+        (Get-FileHash -LiteralPath $catalogPath -Algorithm SHA256).Hash -ne $catalogHash) {
     throw 'Production source changed while the extracted-branch test was running; rerun against the new source.'
 }
 

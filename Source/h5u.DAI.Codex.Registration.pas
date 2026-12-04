@@ -19,10 +19,12 @@ type
     class function ServerName: string; static;
     class function LauncherServerName: string; static;
     class function BuildSkillContent: string; static;
+    class function BuildClientConfig(const AServerName, ALauncherServerName, ARegistryRoot, AToken: string; const ALauncherArguments: TArray<string>): string; static;
     class function BridgeFileName: string; static;
     class function HostIDEExecutable: string; static;
     class function IDEProfileFromCommandLine(const ACommandLine: string): string; static;
-    class function LauncherArguments: TArray<string>; static;
+    class function LauncherArguments(const ABrokerRegistry: Boolean = False): TArray<string>; static;
+    class function LauncherArgumentsMatch(const AActual, AExpected: TArray<string>; const AShared: Boolean): Boolean; static;
     class function Status: TJSONObject; static;
     class function ChangeVersion: Integer; static;
     class function FindRegistrations: TJSONArray; static;
@@ -44,6 +46,7 @@ uses
   System.SysUtils,
   System.SyncObjs,
   System.RegularExpressions,
+  h5u.DAI.Bridge.Version,
   h5u.DAI.Clients.SafeFiles,
   h5u.DAI.Consts,
   h5u.DAI.Settings;
@@ -199,7 +202,7 @@ begin
     if (LQuoteState = 0) and (Trim(LLine) = ManagedBlockBegin(AServerName)) then
     begin
       if (LStartPosition <> 0) or (LOtherScopeDepth <> 0) then
-        raise EInvalidOperation.Create('Verschachtelte DAI-Marker in der Codex-Konfiguration.');
+        raise EDAIClientConfigConflict.Create('Verschachtelte DAI-Marker in der Codex-Konfiguration.');
       LStartPosition := LLineStart;
       if AFirstPosition = 0 then
         AFirstPosition := Length(Result) + LStartPosition - LCopyStart + 1;
@@ -207,7 +210,7 @@ begin
     else if (LQuoteState = 0) and (Trim(LLine) = ManagedBlockEnd(AServerName)) then
     begin
       if LStartPosition = 0 then
-        raise EInvalidOperation.Create('DAI-Endmarker ohne Anfang in der Codex-Konfiguration.');
+        raise EDAIClientConfigConflict.Create('DAI-Endmarker ohne Anfang in der Codex-Konfiguration.');
       Result := Result + Copy(AText, LCopyStart, LStartPosition - LCopyStart);
       LCopyStart := LEndPosition;
       LStartPosition := 0;
@@ -219,14 +222,14 @@ begin
         TRegEx.IsMatch(LLine, '^\s*# >>> DAI managed: dai_bds[a-z0-9_]+ >>>\s*$') then
       begin
         if LStartPosition <> 0 then
-          raise EInvalidOperation.Create('DAI-Marker verschiedener Verbindungsbereiche sind verschachtelt.');
+          raise EDAIClientConfigConflict.Create('DAI-Marker verschiedener Verbindungsbereiche sind verschachtelt.');
         Inc(LOtherScopeDepth);
       end
       else if (Trim(LLine) = CDAIManagedBlockEnd) or
         TRegEx.IsMatch(LLine, '^\s*# <<< DAI managed: dai_bds[a-z0-9_]+ <<<\s*$') then
       begin
         if LStartPosition <> 0 then
-          raise EInvalidOperation.Create('DAI-Marker verschiedener Verbindungsbereiche sind verschachtelt.');
+          raise EDAIClientConfigConflict.Create('DAI-Marker verschiedener Verbindungsbereiche sind verschachtelt.');
         if LOtherScopeDepth > 0 then
           Dec(LOtherScopeDepth);
       end;
@@ -235,7 +238,7 @@ begin
     LLineStart := LEndPosition;
   end;
   if LStartPosition <> 0 then
-    raise EInvalidOperation.Create('Der DAI-Block in der Codex-Konfiguration ist unvollständig.');
+    raise EDAIClientConfigConflict.Create('Der DAI-Block in der Codex-Konfiguration ist unvollständig.');
   Result := Result + Copy(AText, LCopyStart, MaxInt);
 end;
 
@@ -580,43 +583,272 @@ begin
   end;
 end;
 
-class function TDAICodexRegistration.LauncherArguments: TArray<string>;
+function BrokerRegistryKey(const ARegistryRoot: string): string;
+begin
+  Result := StringReplace(Trim(ARegistryRoot), '/', '\', [rfReplaceAll]).Trim(['\']);
+  while Result.Contains('\\') do
+    Result := StringReplace(Result, '\\', '\', [rfReplaceAll]);
+  Result := LowerCase(TPath.GetDirectoryName(Result));
+end;
+
+class function TDAICodexRegistration.LauncherArguments(const ABrokerRegistry: Boolean): TArray<string>;
 var
-  LProfile: string;
+  LProfile, LRegistryKey: string;
 begin
   Result := ['--launcher', '--url',
     'http://' + CDAIDefaultBindAddress + ':' + IntToStr(TDAISettings.Instance.Port) + CDAIMcpPath,
     '--ide', HostIDEExecutable, '--dai-version', CDAIVersion];
+  if ABrokerRegistry then
+  begin
+    LRegistryKey := BrokerRegistryKey(TDAISettings.Instance.RegistryRoot);
+    if LRegistryKey <> '' then
+      Result := Result + ['--ide-registry', LRegistryKey];
+  end;
   // Only the explicit profile of this host is carried over; never infer one from BDS or package names.
   LProfile := IDEProfileFromCommandLine(GetCommandLine);
   if LProfile <> '' then
     Result := Result + ['--ide-profile', LProfile];
 end;
 
-function BuildCodexBlock: string;
+function ValidSharedLauncherTarget(const AExecutable, AExpectedExecutable, ARegistryKey, AProfile: string): Boolean;
+var
+  LMatch: TMatch;
+  LProfile: string;
+begin
+  Result := False;
+  if not SameText(AExecutable, AExpectedExecutable) then
+  begin
+    if not TRegEx.IsMatch(AExecutable, '\A[A-Z]:[\\/][^:"<>|?*\x00-\x1f\x7f]+\z', [roIgnoreCase]) then
+      Exit;
+    if not SameText(ExtractFileName(AExecutable), 'bds.exe') or not TFile.Exists(AExecutable) then
+      Exit;
+  end;
+  if AProfile <> '' then
+  begin
+    if AProfile.StartsWith('-') or (Trim(AProfile) = '') or TRegEx.IsMatch(AProfile, '[\x00-\x1f\x7f]') then
+      Exit;
+  end;
+  if ARegistryKey <> '' then
+  begin
+    if Length(ARegistryKey) > 1024 then
+      Exit;
+    LMatch := TRegEx.Match(ARegistryKey, '\Asoftware\\embarcadero\\([^\\\x00-\x1f\x7f]+)\\\d+\.\d+\z', [roIgnoreCase]);
+    if not LMatch.Success then
+      Exit;
+    LProfile := AProfile;
+    if LProfile = '' then
+      LProfile := 'BDS';
+    if not SameText(LMatch.Groups[1].Value, LProfile) then
+      Exit;
+  end;
+  Result := True;
+end;
+
+class function TDAICodexRegistration.LauncherArgumentsMatch(const AActual, AExpected: TArray<string>; const AShared: Boolean): Boolean;
+var
+  LIndex, LTargetIndex: Integer;
+  LProfile, LRegistryKey: string;
+  LSame, LHasRegistryKey: Boolean;
+begin
+  Result := False;
+  if (Length(AActual) < 7) or (Length(AExpected) < 7) then
+    Exit;
+  LSame := Length(AActual) = Length(AExpected);
+  if LSame then
+    for LIndex := 0 to High(AActual) do
+      if AActual[LIndex] <> AExpected[LIndex] then
+      begin
+        LSame := False;
+        Break;
+      end;
+  if LSame then
+    Exit(True);
+  if not AShared then
+    Exit;
+  // Only the IDE target may differ. The launch mode, loopback endpoint and DAI version stay exact.
+  for LIndex := 0 to 6 do
+    if (LIndex <> 4) and (AActual[LIndex] <> AExpected[LIndex]) then
+      Exit;
+  LHasRegistryKey := False;
+  if Length(AExpected) > 7 then
+    LHasRegistryKey := AExpected[7] = '--ide-registry';
+  LTargetIndex := 7;
+  if LHasRegistryKey then
+  begin
+    if Length(AActual) < 9 then
+      Exit;
+    if (AActual[7] <> '--ide-registry') or (AActual[8] = '') then
+      Exit;
+    LRegistryKey := AActual[8];
+    LTargetIndex := 9;
+  end;
+  if Length(AActual) <> LTargetIndex then
+  begin
+    if Length(AActual) <> LTargetIndex + 2 then
+      Exit;
+    if (AActual[LTargetIndex] <> '--ide-profile') or (AActual[LTargetIndex + 1] = '') then
+      Exit;
+    LProfile := AActual[LTargetIndex + 1];
+  end;
+  Result := ValidSharedLauncherTarget(AActual[4], AExpected[4], LRegistryKey, LProfile);
+end;
+
+function TomlArguments(const AArguments: TArray<string>): string;
 var
   LArgument: string;
-  LArguments: string;
 begin
-  LArguments := '';
-  for LArgument in TDAICodexRegistration.LauncherArguments do
+  Result := '';
+  for LArgument in AArguments do
   begin
-    if LArguments <> '' then
-      LArguments := LArguments + ', ';
-    LArguments := LArguments + TomlQuotedString(LArgument);
+    if Result <> '' then
+      Result := Result + ', ';
+    Result := Result + TomlQuotedString(LArgument);
   end;
+  Result := '[' + Result + ']';
+end;
+
+class function TDAICodexRegistration.BuildClientConfig(const AServerName, ALauncherServerName, ARegistryRoot, AToken: string; const ALauncherArguments: TArray<string>): string;
+var
+  LBridgeCommand: string;
+  LMCPArguments: TArray<string>;
+begin
+  LMCPArguments := ['--stdio'];
+  if ARegistryRoot <> '' then
+    LMCPArguments := LMCPArguments + ['--ide', HostIDEExecutable, '--registry-key', BrokerRegistryKey(ARegistryRoot)];
+  LBridgeCommand := 'command = ' + TomlQuotedString(BridgeFileName) + sLineBreak;
+  Result := '[mcp_servers.' + AServerName + ']' + sLineBreak +
+    LBridgeCommand +
+    'args = ' + TomlArguments(LMCPArguments) + sLineBreak +
+    'enabled = true' + sLineBreak +
+    '[mcp_servers.' + ALauncherServerName + ']' + sLineBreak +
+    LBridgeCommand +
+    'args = ' + TomlArguments(ALauncherArguments) + sLineBreak +
+    'env = { DAI_MCP_TOKEN = ' + TomlQuotedString(AToken) + ' }' + sLineBreak +
+    'enabled = true';
+end;
+
+function BuildCodexBlock: string;
+var
+  LRegistryRoot: string;
+begin
+  LRegistryRoot := '';
+  if not TDAISettings.Instance.UseSharedConnectionSettings then
+    LRegistryRoot := TDAISettings.Instance.RegistryRoot;
   Result := ManagedBlockBegin + sLineBreak +
-    '[mcp_servers.' + TDAICodexRegistration.ServerName + ']' + sLineBreak +
-    'url = ' + TomlQuotedString('http://' + CDAIDefaultBindAddress + ':' +
-      IntToStr(TDAISettings.Instance.Port) + CDAIMcpPath) + sLineBreak +
-    'enabled = true' + sLineBreak +
-    'http_headers = { Authorization = ' + TomlQuotedString('Bearer ' + TDAISettings.Instance.Token) + ' }' + sLineBreak +
-    '[mcp_servers.' + TDAICodexRegistration.LauncherServerName + ']' + sLineBreak +
-    'command = ' + TomlQuotedString(TDAICodexRegistration.BridgeFileName) + sLineBreak +
-    'args = [' + LArguments + ']' + sLineBreak +
-    'env = { DAI_MCP_TOKEN = ' + TomlQuotedString(TDAISettings.Instance.Token) + ' }' + sLineBreak +
-    'enabled = true' + sLineBreak +
+    TDAICodexRegistration.BuildClientConfig(TDAICodexRegistration.ServerName, TDAICodexRegistration.LauncherServerName,
+      LRegistryRoot, TDAISettings.Instance.Token, TDAICodexRegistration.LauncherArguments(True)) + sLineBreak +
     ManagedBlockEnd + sLineBreak;
+end;
+
+function CompatibleManagedBridgeCommand(const ALine: string): Boolean;
+const
+  CPrefix = 'command = ';
+var
+  LJson: TJSONValue;
+  LQuoted: string;
+begin
+  Result := False;
+  if not ALine.StartsWith(CPrefix) then
+    Exit;
+  LQuoted := Copy(ALine, Length(CPrefix) + 1, MaxInt);
+  LJson := TJSONObject.ParseJSONValue(LQuoted);
+  try
+    if not (LJson is TJSONString) then
+      Exit;
+    if TomlQuotedString(LJson.Value) <> LQuoted then
+      Exit;
+    Result := DAIBridgeVersionMatches(LJson.Value);
+  finally
+    LJson.Free;
+  end;
+end;
+
+function ReadManagedLauncherArguments(const ALine: string; out AArguments: TArray<string>): Boolean;
+const
+  CPrefix = 'args = ';
+var
+  LJson: TJSONValue;
+  LArray: TJSONArray;
+  LIndex: Integer;
+  LQuoted: string;
+begin
+  Result := False;
+  if not ALine.StartsWith(CPrefix) then
+    Exit;
+  LQuoted := Copy(ALine, Length(CPrefix) + 1, MaxInt);
+  LJson := TJSONObject.ParseJSONValue(LQuoted);
+  try
+    if not (LJson is TJSONArray) then
+      Exit;
+    LArray := TJSONArray(LJson);
+    if LArray.Count > 11 then
+      Exit;
+    SetLength(AArguments, LArray.Count);
+    for LIndex := 0 to LArray.Count - 1 do
+    begin
+      if not (LArray.Items[LIndex] is TJSONString) then
+        Exit;
+      AArguments[LIndex] := LArray.Items[LIndex].Value;
+    end;
+    Result := TomlArguments(AArguments) = LQuoted;
+  finally
+    LJson.Free;
+  end;
+end;
+
+function ManagedCodexConfigCurrent(const AConfig, AWithoutManaged, AManagedConfig: string; const AFirstPosition: Integer): Boolean;
+var
+  LActual, LExpected: TStringList;
+  LExpectedLine, LLauncherHeader, LRebuilt: string;
+  LActualArgs, LExpectedArgs: TArray<string>;
+  LIndex: Integer;
+  LInLauncher: Boolean;
+begin
+  Result := False;
+  // Confirm exactly one intact owned block. Keep marker, line-ending and unrelated-edit checks as before.
+  LRebuilt := AWithoutManaged;
+  Insert(ManagedBlockBegin + sLineBreak + AManagedConfig + ManagedBlockEnd + sLineBreak, LRebuilt, AFirstPosition);
+  if LRebuilt <> AConfig then
+    Exit;
+
+  LActual := TStringList.Create;
+  LExpected := TStringList.Create;
+  try
+    LActual.Text := AManagedConfig;
+    LExpected.Text := ManagedCodexConfig(BuildCodexBlock);
+    if LActual.Count <> LExpected.Count then
+      Exit;
+    LLauncherHeader := '[mcp_servers.' + TDAICodexRegistration.LauncherServerName + ']';
+    LInLauncher := False;
+    for LIndex := 0 to LExpected.Count - 1 do
+    begin
+      LExpectedLine := LExpected[LIndex];
+      if LExpectedLine = LLauncherHeader then
+        LInLauncher := True;
+      if LExpectedLine.StartsWith('command = ') then
+      begin
+        if not CompatibleManagedBridgeCommand(LActual[LIndex]) then
+          Exit;
+      end
+      else if LInLauncher and TDAISettings.Instance.UseSharedConnectionSettings and LExpectedLine.StartsWith('args = ') then
+      begin
+        if LActual[LIndex] = LExpectedLine then
+          Continue;
+        if not ReadManagedLauncherArguments(LActual[LIndex], LActualArgs) then
+          Exit;
+        if not ReadManagedLauncherArguments(LExpectedLine, LExpectedArgs) then
+          Exit;
+        if not TDAICodexRegistration.LauncherArgumentsMatch(LActualArgs, LExpectedArgs, True) then
+          Exit;
+      end
+      else if LActual[LIndex] <> LExpectedLine then
+        Exit;
+    end;
+    Result := True;
+  finally
+    LExpected.Free;
+    LActual.Free;
+  end;
 end;
 
 function UpdatedCodexConfig(const AConfig: string): string;
@@ -636,6 +868,13 @@ end;
 
 class function TDAICodexRegistration.BuildSkillContent: string;
 const
+  CSkillDescription = 'Nutze DAI bei Aufgaben zu Delphi und zur Delphi-IDE: Projekte, Quelltexte, Editorpuffer, Formulare, Builds und ' +
+    'Debugger. Reine Windows- und Dateisystemdiagnosen ohne projektbezogene Schreibaktionen erfordern DAI nicht.';
+  CBeforeFileChanges = '- Vor Änderungen an `.dproj`, `.dpr`, `.dpk`, `.pas`, `.inc`, `.sql`, `.dfm`, `.fmx`, `.groupproj`, `.bdsgroup` und ' +
+    '`.bpg` immer DAI-Erreichbarkeit und geladenen IDE-Zustand prüfen, unabhängig vom Repository.';
+  CBeforeScripts = '- Vor dem Ausführen von Skripten deren mögliche Schreibziele prüfen; können solche Dateien erzeugt, geändert, umbenannt ' +
+    'oder gelöscht werden, vorab denselben IDE-Abgleich für die betroffenen Dateien durchführen. Externe Skripte dürfen den ' +
+    'Schutz geladener IDE-Puffer nicht umgehen.';
   // Delphi 11 scans comments even in skipped text blocks; keep comment tokens in a normal string.
   CRegexRestrictions = '- RegEx nutzen Unicode-Klassen; `\G` und `(*SKIP)`/`(*COMMIT)`/`(*PRUNE)`/`(*THEN)` werden ausdrücklich abgewiesen.';
   CToolsAPIExample = '- Beispiel ToolsAPI: `source_search` mit `{"query":"IOTADebuggerServices","scope":"references",' +
@@ -646,7 +885,7 @@ begin
     '''
     ---
     name: %s
-    description: "Nutze DAI bei Aufgaben zu Delphi und zur Delphi-IDE: Projekte, Quelltexte, Editorpuffer, Formulare, Builds und Debugger. Reine Windows- und Dateisystemdiagnosen ohne projektbezogene Schreibaktionen erfordern DAI nicht."
+    description: "%s"
     ---
 
     %s
@@ -654,6 +893,8 @@ begin
 
     Nutze die tatsächlich angebotenen Werkzeuge des passenden DAI-MCP-Servers für die gewünschte Delphi-IDE.
     Gemeinsame Verbindungsdaten verwenden `dai` und `dai_start`; eigene IDE-/Profilverbindungen verwenden `dai_bds...` und denselben Namen mit `_start`.
+    Mit `dai_instances_list` die verbundenen IDEs dieser Windows-Anmeldung ermitteln. Bei mehreren passenden Instanzen im Werkzeugargument `ide` die `instance_id` auswählen.
+    Bei Folgeaufrufen mit IDE-Zustand dieselbe `instance_id` verwenden. `dai_target_tools` liefert den zuletzt bekannten Katalog für Programmpfad und Registry-Profil.
     Wähle bei mehreren Registrierungen anhand von `ide_status`, Projekt-/Dateipfaden und `delphi_status` das passende Server-/Launcher-Paar.
     Die folgenden `dai`-/`dai_start`-Beispiele gelten für die gemeinsame Verbindung; verwende bei eigenen Verbindungen die angebotenen Namen desselben Paars.
     `DAI` steht für Delphi AI; bei Anfragen zu Delphi oder zur Delphi-IDE die verfügbaren DAI-Werkzeuge berücksichtigen.
@@ -662,9 +903,9 @@ begin
 
     ## Vor Dateiänderungen
 
-    - Vor Änderungen an `.dproj`, `.dpr`, `.dpk`, `.pas`, `.inc`, `.sql`, `.dfm`, `.fmx`, `.groupproj`, `.bdsgroup` und `.bpg` immer DAI-Erreichbarkeit und geladenen IDE-Zustand prüfen, unabhängig vom Repository.
+    %s
     - Andere Dateitypen wie `.cmd`, `.ps1` oder `.txt` einbeziehen, wenn sie mit einem Delphi-Projekt zusammenhängen oder als in Delphi geladen bekannt sind.
-    - Vor dem Ausführen von Skripten deren mögliche Schreibziele prüfen; können solche Dateien erzeugt, geändert, umbenannt oder gelöscht werden, vorab denselben IDE-Abgleich für die betroffenen Dateien durchführen. Externe Skripte dürfen den Schutz geladener IDE-Puffer nicht umgehen.
+    %s
     - Reine Windows-, Dateisystem- oder Skriptdiagnosen ohne solche Schreibaktionen erfordern keine vorsorgliche DAI-Abfrage; eine Delphi-Fehlermeldung allein ist kein Anlass.
     - Bei erreichbarem DAI `ide_status`, `open_files_list` und `projects_list` abgleichen; mehrere betroffene IDE-Instanzen berücksichtigen.
     - Kein sichtbarer Editor-Tab bedeutet nicht ungeladen. Geladene Projektgruppen umfassen GROUPPROJ/BDSGROUP/BPG, geladene Projekte ihre DPROJ sowie DPR/DPK.
@@ -682,15 +923,16 @@ begin
     ## IDE starten und beenden
 
     - `dai_start` ist der lokale Launcher; `delphi_status` prüft die konfigurierte IDE, `delphi_start` startet sie auf ausdrücklichen Benutzerwunsch.
-    - Falls `dai` offline ist, zuerst `dai_start.delphi_status` verwenden. Nach `delphi_start` die DAI-MCP-Verbindung neu laden und mit `ide_status` prüfen.
+    - Wenn die gewünschte IDE fehlt, zuerst `dai_start.delphi_status` verwenden. Nach `delphi_start` mit `dai_instances_list` und `ide_status` prüfen.
     - Zum Beenden zuerst `dai.ide_window_control` mit `action: close` aufrufen; Speicherrückfragen bleiben bei Delphi.
-      Nur wenn `dai` unerreichbar ist, `dai_start.delphi_stop` als normalen Schließauftrag nutzen.
+      Nur wenn die gewünschte IDE über DAI nicht erreichbar ist, `dai_start.delphi_stop` als normalen Schließauftrag nutzen.
     - IDEs niemals automatisch bei Chat-Ende, Launcher-Ende, Timeout, Speicherrückfrage oder Verbindungsabbruch beenden.
     - `dai_start.delphi_stop` mit `mode: terminate` ist bei ausdrücklichem Benutzerauftrag zulässig; keine erzwungene Terminierung automatisch auslösen.
 
     ## Projekt und Dateien
 
     - Beginne mit `ide_status`, `projects_list` und `open_files_list`; verwende die zurückgegebenen vollständigen Pfade.
+    - `editor_context` liefert aktive Datei und Cursor, optional Auswahl, geladene Dateien, Zeilen oder vollständige Pascal-Blöcke.
     - `projects_list` bündelt aktive Auswahl, Config/Platform, SDK-Typ-/Frameworkwerte und `output_type` (`EXE`, `DLL`, `Package`).
     - `target_name` ist der SDK-Zielname, `target_file` der aufgelöste Ausgabepfad. `project_version` bezeichnet das DPROJ-Format.
     - `package` enthält `description`, `usage`, `build_mode` sowie `registered`/`enabled`/`loaded` für das aktuelle Ziel in dieser IDE.
@@ -872,12 +1114,19 @@ begin
     - Bei deferred mit debugger_evaluation_status(request_id) abfragen; Timeout bricht die SDK-Operation nicht ab, sdk_pending beachten.
     - Modify braucht eine erfolgreiche synchrone beschreibbare Vorprüfung; nach deferred erneut ausdrücklich anfordern, modified kann null sein.
     - debugger_expression_ui(action) unterstützt add_watch, watch_at_cursor, evaluate_modify und inspect_at_cursor, mit aktuellem Editor/Cursor.
-    - Native Aktionen brauchen Dateileserechte und globale Ausführungsrechte; ausschließlich request_id fragt den Status ab. action_invoked bestätigt nur den Aufruf.
+    - Native Aktionen brauchen Dateileserechte und globale Ausführungsrechte; request_id fragt den Status ab. action_invoked bestätigt nur den Aufruf.
     - Watchliste auflisten/bearbeiten/löschen ist öffentlich nicht unterstützt; bekannte Ausdrücke einzeln auswerten, keinen eigenen IDE-Watchzustand erfinden.
     - `project_run` unterstützt `debugger` und `build_first`; `project_stop` beendet die Ausführung. Prüfe den Rückgabestatus vor weiteren Schritten.
     - `ide_windows_list` liest VCL-Metadaten und native IDE-Fenster, auch MessageBox/TaskDialog; `debugger_windows_list` liest lokale Windows-Fenster des Debuggerprozesses.
     - Beide Fensterwerkzeuge sind ReadOnly. DAI-Berechtigungsdialoge und Texte aus Eingabefeldern werden ausgelassen; keine Fensteraktionen ableiten.
     - Bei angehaltenem Debuggee können Controltexte fehlen; beachte `text_status`, Zeitlimit und `truncated`, ohne die Anwendung dafür fortzusetzen.
+    - `ui_window_inspect(window_handle)` erfasst ein konkretes lokales Anwendungsfenster, seine Controls und einen kurzlebigen snapshot_token.
+    - `ui_send_keys` sendet einen Tastendruck oder ein Tastenkürzel, etwa keys=["CTRL","SHIFT","ALT","L"].
+    - Mit target="window" ist der Snapshot erforderlich; target="system" wählt ausdrücklich die globale Windows-Eingabe.
+    - `ui_control_click(snapshot_token, control_handle)` reiht einen erfassten nativen Buttonklick asynchron ein, etwa Neu laden im Logfenster.
+    - Vor einer Aktion Fenster, Prozess und Button aus der Inspektion zuordnen. Bei veraltetem Snapshot erneut erfassen.
+    - queued bestätigt die Nachrichtenwarteschlange, input_events_inserted die Windows-Eingabe; die Wirkung danach über Anzeige oder Debugger prüfen.
+    - Lokale Windows-Aktionen verwenden die globale Ausführungsfreigabe. Remote-Fenster erfordern eine Steuerung auf dem Remote-Rechner.
     - `ide_dialog_inspect` liest den aktiven sichtbaren modalen VCL-Dialog und liefert `snapshot_token` sowie die tatsächlichen Buttonnamen.
     - `ide_dialog_click` nutzt `snapshot_token` und `button_name`; `ide_dialog_close` setzt mit demselben Token das gewünschte `modal_result` an der Form.
     - Dialogaktionen brauchen globale IDE-Änderungs- und Ausführungsrechte. Tokens verfallen nach 30 Sekunden; bei geändertem Dialog erneut auslesen.
@@ -913,7 +1162,7 @@ begin
     {$ELSE}
     '---' + sLineBreak +
     'name: %s' + sLineBreak +
-    'description: "Nutze DAI bei Aufgaben zu Delphi und zur Delphi-IDE: Projekte, Quelltexte, Editorpuffer, Formulare, Builds und Debugger. Reine Windows- und Dateisystemdiagnosen ohne projektbezogene Schreibaktionen erfordern DAI nicht."' + sLineBreak +
+    'description: "%s"' + sLineBreak +
     '---' + sLineBreak +
     '' + sLineBreak +
     '%s' + sLineBreak +
@@ -922,6 +1171,10 @@ begin
     'Nutze die tatsächlich angebotenen Werkzeuge des passenden DAI-MCP-Servers für die gewünschte Delphi-IDE.' + sLineBreak +
     'Gemeinsame Verbindungsdaten verwenden `dai` und `dai_start`; eigene IDE-/Profilverbindungen verwenden `dai_bds...` ' +
     'und denselben Namen mit `_start`.' + sLineBreak +
+    'Mit `dai_instances_list` die verbundenen IDEs dieser Windows-Anmeldung ermitteln. Bei mehreren passenden Instanzen im ' +
+    'Werkzeugargument `ide` die `instance_id` auswählen.' + sLineBreak +
+    'Bei Folgeaufrufen mit IDE-Zustand dieselbe `instance_id` verwenden. `dai_target_tools` liefert den zuletzt bekannten Katalog ' +
+    'für Programmpfad und Registry-Profil.' + sLineBreak +
     'Wähle bei mehreren Registrierungen anhand von `ide_status`, Projekt-/Dateipfaden und `delphi_status` das passende Server-/Launcher-Paar.' + sLineBreak +
     'Die folgenden `dai`-/`dai_start`-Beispiele gelten für die gemeinsame Verbindung; verwende bei eigenen Verbindungen ' +
     'die angebotenen Namen desselben Paars.' + sLineBreak +
@@ -931,11 +1184,12 @@ begin
     '' + sLineBreak +
     '## Vor Dateiänderungen' + sLineBreak +
     '' + sLineBreak +
-    '- Vor Änderungen an `.dproj`, `.dpr`, `.dpk`, `.pas`, `.inc`, `.sql`, `.dfm`, `.fmx`, `.groupproj`, `.bdsgroup` und `.bpg` immer DAI-Erreichbarkeit und geladenen IDE-Zustand prüfen, unabhängig vom Repository.' + sLineBreak +
-    '- Andere Dateitypen wie `.cmd`, `.ps1` oder `.txt` einbeziehen, wenn sie mit einem Delphi-Projekt zusammenhängen oder als in Delphi geladen bekannt sind.' + sLineBreak +
-    '- Vor dem Ausführen von Skripten deren mögliche Schreibziele prüfen; können solche Dateien erzeugt, geändert, umbenannt oder gelöscht werden, vorab denselben IDE-Abgleich für die betroffenen Dateien ' +
-    'durchführen. Externe Skripte dürfen den Schutz geladener IDE-Puffer nicht umgehen.' + sLineBreak +
-    '- Reine Windows-, Dateisystem- oder Skriptdiagnosen ohne solche Schreibaktionen erfordern keine vorsorgliche DAI-Abfrage; eine Delphi-Fehlermeldung allein ist kein Anlass.' + sLineBreak +
+    '%s' + sLineBreak +
+    '- Andere Dateitypen wie `.cmd`, `.ps1` oder `.txt` einbeziehen, wenn sie mit einem Delphi-Projekt zusammenhängen ' +
+    'oder als in Delphi geladen bekannt sind.' + sLineBreak +
+    '%s' + sLineBreak +
+    '- Reine Windows-, Dateisystem- oder Skriptdiagnosen ohne solche Schreibaktionen erfordern keine vorsorgliche DAI-Abfrage; ' +
+    'eine Delphi-Fehlermeldung allein ist kein Anlass.' + sLineBreak +
     '- Bei erreichbarem DAI `ide_status`, `open_files_list` und `projects_list` abgleichen; mehrere betroffene IDE-Instanzen berücksichtigen.' + sLineBreak +
     '- Kein sichtbarer Editor-Tab bedeutet nicht ungeladen. Geladene Projektgruppen umfassen GROUPPROJ/BDSGROUP/BPG, geladene Projekte ihre DPROJ sowie DPR/DPK.' + sLineBreak +
     '- Zu einem geladenen Formularmodul gehören PAS und DFM/FMX gemeinsam, in beide Richtungen, auch ohne sichtbaren Code- oder Designer-Tab.' + sLineBreak +
@@ -952,15 +1206,16 @@ begin
     '## IDE starten und beenden' + sLineBreak +
     '' + sLineBreak +
     '- `dai_start` ist der lokale Launcher; `delphi_status` prüft die konfigurierte IDE, `delphi_start` startet sie auf ausdrücklichen Benutzerwunsch.' + sLineBreak +
-    '- Falls `dai` offline ist, zuerst `dai_start.delphi_status` verwenden. Nach `delphi_start` die DAI-MCP-Verbindung neu laden und mit `ide_status` prüfen.' + sLineBreak +
+    '- Wenn die gewünschte IDE fehlt, zuerst `dai_start.delphi_status` verwenden. Nach `delphi_start` mit `dai_instances_list` und `ide_status` prüfen.' + sLineBreak +
     '- Zum Beenden zuerst `dai.ide_window_control` mit `action: close` aufrufen; Speicherrückfragen bleiben bei Delphi.' + sLineBreak +
-    '  Nur wenn `dai` unerreichbar ist, `dai_start.delphi_stop` als normalen Schließauftrag nutzen.' + sLineBreak +
+    '  Nur wenn die gewünschte IDE über DAI nicht erreichbar ist, `dai_start.delphi_stop` als normalen Schließauftrag nutzen.' + sLineBreak +
     '- IDEs niemals automatisch bei Chat-Ende, Launcher-Ende, Timeout, Speicherrückfrage oder Verbindungsabbruch beenden.' + sLineBreak +
     '- `dai_start.delphi_stop` mit `mode: terminate` ist bei ausdrücklichem Benutzerauftrag zulässig; keine erzwungene Terminierung automatisch auslösen.' + sLineBreak +
     '' + sLineBreak +
     '## Projekt und Dateien' + sLineBreak +
     '' + sLineBreak +
     '- Beginne mit `ide_status`, `projects_list` und `open_files_list`; verwende die zurückgegebenen vollständigen Pfade.' + sLineBreak +
+    '- `editor_context` liefert aktive Datei und Cursor, optional Auswahl, geladene Dateien, Zeilen oder vollständige Pascal-Blöcke.' + sLineBreak +
     '- `projects_list` bündelt aktive Auswahl, Config/Platform, SDK-Typ-/Frameworkwerte und `output_type` (`EXE`, `DLL`, `Package`).' + sLineBreak +
     '- `target_name` ist der SDK-Zielname, `target_file` der aufgelöste Ausgabepfad. `project_version` bezeichnet das DPROJ-Format.' + sLineBreak +
     '- `package` enthält `description`, `usage`, `build_mode` sowie `registered`/`enabled`/`loaded` für das aktuelle Ziel in dieser IDE.' + sLineBreak +
@@ -1156,6 +1411,13 @@ begin
     '`debugger_windows_list` liest lokale Windows-Fenster des Debuggerprozesses.' + sLineBreak +
     '- Beide Fensterwerkzeuge sind ReadOnly. DAI-Berechtigungsdialoge und Texte aus Eingabefeldern werden ausgelassen; keine Fensteraktionen ableiten.' + sLineBreak +
     '- Bei angehaltenem Debuggee können Controltexte fehlen; beachte `text_status`, Zeitlimit und `truncated`, ohne die Anwendung dafür fortzusetzen.' + sLineBreak +
+    '- `ui_window_inspect(window_handle)` erfasst ein konkretes lokales Anwendungsfenster, seine Controls und einen kurzlebigen snapshot_token.' + sLineBreak +
+    '- `ui_send_keys` sendet einen Tastendruck oder ein Tastenkürzel, etwa keys=["CTRL","SHIFT","ALT","L"].' + sLineBreak +
+    '- Mit target="window" ist der Snapshot erforderlich; target="system" wählt ausdrücklich die globale Windows-Eingabe.' + sLineBreak +
+    '- `ui_control_click(snapshot_token, control_handle)` reiht einen erfassten nativen Buttonklick asynchron ein, etwa Neu laden im Logfenster.' + sLineBreak +
+    '- Vor einer Aktion Fenster, Prozess und Button aus der Inspektion zuordnen. Bei veraltetem Snapshot erneut erfassen.' + sLineBreak +
+    '- queued bestätigt die Nachrichtenwarteschlange, input_events_inserted die Windows-Eingabe; die Wirkung danach über Anzeige oder Debugger prüfen.' + sLineBreak +
+    '- Lokale Windows-Aktionen verwenden die globale Ausführungsfreigabe. Remote-Fenster erfordern eine Steuerung auf dem Remote-Rechner.' + sLineBreak +
     '- `ide_dialog_inspect` liest den aktiven sichtbaren modalen VCL-Dialog und liefert `snapshot_token` sowie die tatsächlichen Buttonnamen.' + sLineBreak +
     '- `ide_dialog_click` nutzt `snapshot_token` und `button_name`; `ide_dialog_close` setzt mit demselben Token das gewünschte `modal_result` an der Form.' + sLineBreak +
     '- Dialogaktionen brauchen globale IDE-Änderungs- und Ausführungsrechte. Tokens verfallen nach 30 Sekunden; bei geändertem Dialog erneut auslesen.' + sLineBreak +
@@ -1188,7 +1450,8 @@ begin
     '- Werkzeuge und Argumente aus der aktuellen MCP-Werkzeugliste prüfen; eine erfolgreiche Registrierung bestätigt keine aktive Verbindung.' + sLineBreak
     ,
     {$IFEND}
-    [CDAISkillDirectoryName, CDAISkillMarker, CRegexRestrictions, CToolsAPIExample]);
+    [CDAISkillDirectoryName, CSkillDescription, CDAISkillMarker, CBeforeFileChanges,
+      CBeforeScripts, CRegexRestrictions, CToolsAPIExample]);
 end;
 
 class function TDAICodexRegistration.UserProfileDirectory: string;
@@ -1242,10 +1505,10 @@ begin
     LOriginalSkill := ReadTextIfExists(SkillFileName);
     LConfig := RemoveManagedBlock(LOriginalConfig);
     if HasDaiConfigSection(LConfig, ServerName) or HasDaiConfigSection(LConfig, LauncherServerName) then
-      raise EInvalidOperation.CreateFmt('Ein nicht von DAI verwalteter Codex-Eintrag namens "%s" oder "%s" existiert bereits.',
+      raise EDAIClientConfigConflict.CreateFmt('Ein nicht von DAI verwalteter Codex-Eintrag namens "%s" oder "%s" existiert bereits.',
         [ServerName, LauncherServerName]);
     if LSkillExists and not HasManagedSkill(LOriginalSkill) then
-      raise EInvalidOperation.Create('Ein nicht von DAI verwalteter Delphi-Skill existiert bereits und wird nicht überschrieben.');
+      raise EDAIClientConfigConflict.Create('Ein nicht von DAI verwalteter Delphi-Skill existiert bereits und wird nicht überschrieben.');
     TDAIClientSafeFiles.ValidatePath(LConfigFileName, True);
     TDAIClientSafeFiles.ValidatePath(SkillFileName, True);
     ValidateLegacyRegistration;
@@ -1269,7 +1532,7 @@ begin
     LSkillExists := TFile.Exists(SkillFileName);
     LOriginalSkill := ReadTextIfExists(SkillFileName);
     if LSkillExists and not HasManagedSkill(LOriginalSkill) then
-      raise EInvalidOperation.Create('Ein nicht von DAI verwalteter Delphi-Skill existiert bereits und wird nicht überschrieben.');
+      raise EDAIClientConfigConflict.Create('Ein nicht von DAI verwalteter Delphi-Skill existiert bereits und wird nicht überschrieben.');
     TDAIClientSafeFiles.ValidatePath(SkillFileName, True);
     ValidateLegacySkillFiles;
     TDAIClientSafeFiles.WriteTextWithBackup(SkillFileName, BuildSkillContent, LOriginalSkill, LSkillExists);
@@ -1299,6 +1562,7 @@ var
   LRegistered: Boolean;
   LLauncherRegistered: Boolean;
   LNeedsUpdate: Boolean;
+  LFirstManagedPosition: Integer;
 begin
   TDAISettings.Instance.RefreshConnectionSettings;
   LConfig := ReadTextIfExists(CodexConfigFileName);
@@ -1325,14 +1589,14 @@ begin
   LLauncherRegistered := False;
   LNeedsUpdate := False;
   try
-    LWithoutManaged := RemoveManagedBlock(LConfig);
+    LWithoutManaged := RemoveManagedBlock(LConfig, LFirstManagedPosition);
     LRegistered := LWithoutManaged <> LConfig;
     if LRegistered then
     begin
       // Inspect only the active scope's removed owned block; other scopes or unmarked entries cannot look owned.
       LManagedConfig := ManagedCodexConfig(LConfig);
       LLauncherRegistered := HasDaiConfigSection(LManagedConfig, LauncherServerName);
-      LNeedsUpdate := UpdatedCodexConfig(LConfig) <> LConfig;
+      LNeedsUpdate := not ManagedCodexConfigCurrent(LConfig, LWithoutManaged, LManagedConfig, LFirstManagedPosition);
     end;
   except
     on E: EInvalidOperation do
@@ -1348,6 +1612,7 @@ begin
   Result.AddPair('needs_update', TJSONBool.Create(LNeedsUpdate));
   Result.AddPair('bridge_path', BridgeFileName);
   Result.AddPair('bridge_exists', TJSONBool.Create(TFile.Exists(BridgeFileName)));
+  Result.AddPair('transport', 'stdio');
   Result.AddPair('launcher_transport', 'stdio');
   Result.AddPair('ide_executable', HostIDEExecutable);
   Result.AddPair('dai_version', CDAIVersion);

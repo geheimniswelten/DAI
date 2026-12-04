@@ -25,6 +25,8 @@ type
     procedure SetAllowIDEStartStop(const AAllowed: Boolean);
   public
     Enabled: Boolean;
+    HTTPEnabled: Boolean;
+    SavedHTTPEnabled: array[Boolean] of Boolean;
     RegistryRoot: string;
     UseSharedConnectionSettings: Boolean;
     SavedConnectionAvailable: array[Boolean] of Boolean;
@@ -57,7 +59,8 @@ type
     function GenerateToken: string;
     function LocalizedProjectsDirectoryHint: string;
     procedure RefreshConnectionSettings;
-    function ReadConnectionSettings(const AShared: Boolean; out APort: Integer; out AToken: string): Boolean;
+    function ReadConnectionSettings(const AShared: Boolean; out APort: Integer; out AToken: string): Boolean; overload;
+    function ReadConnectionSettings(const AShared: Boolean; out APort: Integer; out AToken: string; out AHTTPEnabled: Boolean): Boolean; overload;
     procedure Save;
     procedure DiscardLifecycleChange;
     procedure DiscardManualRegistrationChange;
@@ -171,6 +174,10 @@ end;
 class procedure TDAISettings.Reset;
 begin
   FInstance.Enabled := False;
+  // Existing port-management fixture scenarios exercise an opted-in endpoint.
+  FInstance.HTTPEnabled := True;
+  FInstance.SavedHTTPEnabled[False] := True;
+  FInstance.SavedHTTPEnabled[True] := True;
   FInstance.UseSharedConnectionSettings := True;
   FInstance.SavedConnectionAvailable[False] := False;
   FInstance.SavedConnectionAvailable[True] := False;
@@ -216,10 +223,18 @@ begin
 end;
 
 function TDAISettings.ReadConnectionSettings(const AShared: Boolean; out APort: Integer; out AToken: string): Boolean;
+var
+  LHTTPEnabled: Boolean;
+begin
+  Result := ReadConnectionSettings(AShared, APort, AToken, LHTTPEnabled);
+end;
+
+function TDAISettings.ReadConnectionSettings(const AShared: Boolean; out APort: Integer; out AToken: string; out AHTTPEnabled: Boolean): Boolean;
 begin
   Inc(ConnectionReadCount);
   if FailConnectionRead then
     raise Exception.Create('Synthetic connection-preview failure');
+  AHTTPEnabled := SavedHTTPEnabled[AShared];
   Result := SavedConnectionAvailable[AShared];
   if Result then
   begin
@@ -251,6 +266,7 @@ begin
     FManualClientsPending := False;
   end;
   SavedConnectionAvailable[UseSharedConnectionSettings] := True;
+  SavedHTTPEnabled[UseSharedConnectionSettings] := HTTPEnabled;
   SavedConnectionPort[UseSharedConnectionSettings] := Port;
   SavedConnectionToken[UseSharedConnectionSettings] := Token;
   if FLifecycleChangePending then

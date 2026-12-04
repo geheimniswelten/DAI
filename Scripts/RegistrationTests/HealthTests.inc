@@ -12,17 +12,135 @@ begin
   Check(CleanupSettingsFingerprint = LSettings, AName + ' read keeps settings and SaveCount');
 end;
 
+procedure CodexSkillSharingTests;
+const
+  CErrorUnableToRemoveReplaced = 1175;
+var
+  LConfigPath, LSkillPath, LCurrentSkill, LOldSkillHash, LOldConfigHash, LMessage: string;
+  LOldPort, LBackupCount: Integer;
+  LSkillDirectory: string;
+  LBackupObserved: Boolean;
+  LReader: THandle;
+  LReleaseThread: TThread;
+  LJson, LClient: TJSONObject;
+begin
+  LConfigPath := TDAICodexRegistration.CodexConfigFileName;
+  LSkillPath := TDAICodexRegistration.SkillFileName;
+  LOldConfigHash := THashSHA2.GetHashStringFromFile(LConfigPath);
+  LCurrentSkill := TFile.ReadAllText(LSkillPath, TEncoding.UTF8);
+  WriteFixture(LSkillPath, LCurrentSkill + 'Historical skill text.' + sLineBreak);
+  LOldSkillHash := THashSHA2.GetHashStringFromFile(LSkillPath);
+
+  LOldPort := TDAISettings.Instance.Port;
+  try
+    TDAISettings.Instance.Port := LOldPort + 1;
+    LReader := CreateFile(PChar(LSkillPath), GENERIC_READ, FILE_SHARE_READ, nil, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, 0);
+    if LReader = INVALID_HANDLE_VALUE then
+      RaiseLastOSError;
+    try
+      LJson := TDAIClientRegistration.RegisterFiles('codex');
+      try
+        Check(ClientStatus(LJson) = 'error', 'persistent Codex skill sharing violation is an I/O error');
+        LClient := TJSONObject(TJSONArray(LJson.GetValue('clients')).Items[0]);
+        LMessage := LClient.GetValue<string>('message');
+        Check(LMessage.Contains('SKILL.md'), 'Codex sharing error identifies the affected skill file');
+        Check(LMessage.Contains(Format('Windows-Fehler %d', [ERROR_SHARING_VIOLATION])) or
+          LMessage.Contains(Format('Windows-Fehler %d', [ERROR_LOCK_VIOLATION])) or
+          LMessage.Contains(Format('Windows-Fehler %d', [CErrorUnableToRemoveReplaced])),
+          'Codex sharing error reports Windows error code');
+        Check(not LMessage.Contains(TDAISettings.Instance.Token), 'Codex sharing error excludes credentials');
+      finally
+        LJson.Free;
+      end;
+    finally
+      CloseHandle(LReader);
+    end;
+    Check(THashSHA2.GetHashStringFromFile(LSkillPath) = LOldSkillHash, 'locked managed skill retains its exact bytes');
+    Check(THashSHA2.GetHashStringFromFile(LConfigPath) <> LOldConfigHash, 'Codex config can be updated despite the skill sharing violation');
+    LJson := TDAIClientRegistration.Status('codex');
+    try
+      Check(ClientStatus(LJson) = 'registered', 'Codex config matches the new settings despite the skill sharing violation');
+    finally
+      LJson.Free;
+    end;
+  finally
+    TDAISettings.Instance.Port := LOldPort;
+  end;
+
+  LSkillDirectory := TPath.GetDirectoryName(LSkillPath);
+  LBackupCount := Length(TDirectory.GetFiles(LSkillDirectory, 'SKILL.md.dai-*.bak'));
+  LBackupObserved := False;
+  LReader := CreateFile(PChar(LSkillPath), GENERIC_READ, FILE_SHARE_READ, nil, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, 0);
+  if LReader = INVALID_HANDLE_VALUE then
+    RaiseLastOSError;
+  try
+    LReleaseThread := TThread.CreateAnonymousThread(
+      procedure
+      var
+        LDeadline: UInt64;
+      begin
+        try
+          LDeadline := GetTickCount64 + 2000;
+          repeat
+            LBackupObserved := Length(TDirectory.GetFiles(LSkillDirectory, 'SKILL.md.dai-*.bak')) > LBackupCount;
+            if LBackupObserved then
+            begin
+              Sleep(100);
+              Break;
+            end;
+            Sleep(10);
+          until GetTickCount64 >= LDeadline;
+        finally
+          CloseHandle(LReader);
+          LReader := INVALID_HANDLE_VALUE;
+        end;
+      end);
+    LReleaseThread.FreeOnTerminate := False;
+    try
+      LReleaseThread.Start;
+      LJson := TDAIClientRegistration.RegisterFiles('codex');
+      try
+        Check(ClientStatus(LJson) = 'registered', 'Codex registration succeeds after a transient skill sharing violation');
+      finally
+        LJson.Free;
+      end;
+    finally
+      LReleaseThread.Free;
+    end;
+  finally
+    if LReader <> INVALID_HANDLE_VALUE then
+      CloseHandle(LReader);
+  end;
+  Check(LBackupObserved, 'transient skill reader sees registration begin replacing the managed skill');
+  Check(TFile.ReadAllText(LSkillPath, TEncoding.UTF8) = LCurrentSkill, 'retry updates the previously locked managed skill');
+end;
+
 procedure RegistrationHealthTests;
 const
   CEnvironmentNames: array[0..10] of string = ('USERPROFILE', 'APPDATA', 'LOCALAPPDATA', 'CODEX_HOME', 'CLAUDE_CONFIG_DIR',
     'GEMINI_CLI_HOME', 'HERMES_HOME', 'OPENCLAW_STATE_DIR', 'OPENCLAW_CONFIG_PATH', 'DAI_LM_STUDIO_CONFIG', 'DAI_CLAUDE_DESKTOP_CONFIG');
 var
   LEnvironment: array[0..10] of string;
-  LRoot, LPath, LOriginal, LLegacyPath, LBridge, LBridgeText, LCodexText: string;
-  LOldToken, LOldRegistryRoot, LSettings: string;
+  LRoot, LPath, LOriginal, LLegacyPath, LBridge, LCodexText: string;
+  LOldToken, LOldRegistryRoot, LSettings, LConfigHash: string;
   LIndex, LVersion, LOldPort, LCount: Integer;
   LOldShared: Boolean;
   LJson, LCandidate: TJSONObject;
+
+  procedure CheckCodexConflict(AResult: TJSONObject; const AName: string);
+  var
+    LMessage: string;
+  begin
+    try
+      Check(ClientStatus(AResult) = 'conflict', AName + ' reports a conflict');
+      LMessage := TJSONObject(TJSONArray(AResult.GetValue('clients')).Items[0]).GetValue<string>('message');
+      Check((LMessage <> '') and not LMessage.Contains('health-secret-manual-edit'), AName + ' explains conflict without fixture contents');
+      Check(THashSHA2.GetHashStringFromFile(LPath) = LConfigHash, AName + ' preserves the exact configuration bytes');
+    finally
+      AResult.Free;
+    end;
+  end;
+
 begin
   for LIndex := 0 to High(CEnvironmentNames) do
     LEnvironment[LIndex] := GetEnvironmentVariable(CEnvironmentNames[LIndex]);
@@ -33,7 +151,6 @@ begin
   LRoot := TPath.Combine(GRoot, 'health');
   ForceDirectories(LRoot);
   LBridge := TDAICodexRegistration.BridgeFileName;
-  LBridgeText := TFile.ReadAllText(LBridge, TEncoding.UTF8);
   try
     SetEnvironmentVariable('USERPROFILE', PChar(LRoot));
     SetEnvironmentVariable('APPDATA', PChar(TPath.Combine(LRoot, 'AppData\Roaming')));
@@ -103,6 +220,7 @@ begin
     TDAICodexRegistration.MigrateSkillFiles;
     Check(TDAIClientRegistration.ChangeVersion > LVersion, 'skill migration invalidates health');
     CheckHealth(rhCurrent, 'skill migration repairs current Codex registration');
+    CodexSkillSharingTests;
     WriteFixture(TDAICodexRegistration.SkillFileName, 'foreign skill health-secret-manual-edit');
     CheckHealth(rhCheckRecommended, 'foreign skill beside owned Codex registration requires check');
     LVersion := TDAIClientRegistration.ChangeVersion;
@@ -119,7 +237,7 @@ begin
     TDAICodexRegistration.UnregisterFiles;
     Check(TDAIClientRegistration.ChangeVersion > LVersion, 'direct unregister invalidates aggregate health');
     CheckHealth(rhNotRegistered, 'missing bridge with no registrations stays not registered');
-    WriteFixture(LBridge, LBridgeText);
+    CopyBridgeFixture(LBridge);
 
     LLegacyPath := TPath.Combine(GetEnvironmentVariable('APPDATA'), '.codex\config.toml');
     WriteFixture(LLegacyPath, CDAIManagedBlockBegin + sLineBreak + '[mcp_servers.dai]' + sLineBreak +
@@ -136,10 +254,16 @@ begin
     LCodexText := TFile.ReadAllText(LPath, TEncoding.UTF8);
     WriteFixture(LPath, LCodexText + '[mcp_servers.dai_bds37_0]' + sLineBreak + 'url = "http://manual"' + sLineBreak);
     CheckHealth(rhCheckRecommended, 'unmarked active scope Codex registration requires check');
+    LConfigHash := THashSHA2.GetHashStringFromFile(LPath);
+    CheckCodexConflict(TDAIClientRegistration.RegisterFiles('codex'), 'registration with foreign active Codex entry');
     WriteFixture(LPath, LCodexText);
     WriteFixture(LPath, LCodexText + '# >>> DAI managed: dai_bds37_0 >>>' + sLineBreak +
       '[mcp_servers.dai_bds37_0]' + sLineBreak + 'url="health-secret-manual-edit"' + sLineBreak);
     CheckHealth(rhCheckRecommended, 'incomplete active Codex marker requires check');
+    LConfigHash := THashSHA2.GetHashStringFromFile(LPath);
+    CheckCodexConflict(TDAIClientRegistration.Status('codex'), 'status with incomplete Codex marker');
+    CheckCodexConflict(TDAIClientRegistration.RegisterFiles('codex'), 'registration with incomplete Codex marker');
+    CheckCodexConflict(TDAIClientRegistration.UnregisterFiles('codex'), 'unregistration with incomplete Codex marker');
     WriteFixture(LPath, LCodexText);
     LCandidate := FindCleanupCandidate('codex', LPath, 'dai_bds22_0');
     try
@@ -152,7 +276,7 @@ begin
     end;
     CheckHealth(rhNotRegistered, 'cleanup of other Codex scope keeps active scope unregistered');
   finally
-    WriteFixture(LBridge, LBridgeText);
+    CopyBridgeFixture(LBridge);
     for LIndex := 0 to High(CEnvironmentNames) do
       SetEnvironmentVariable(PChar(CEnvironmentNames[LIndex]), PChar(LEnvironment[LIndex]));
     TDAISettings.Instance.Port := LOldPort;

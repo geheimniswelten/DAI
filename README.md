@@ -13,10 +13,10 @@ Datums- und Zahlenformate folgen weiterhin den regionalen Einstellungen. Technis
 
 Zum Betrieb benötigt DAI sein zur IDE-Version und -Architektur passendes Package (bei Delphi 13: `DAI370.bpl`) und die mit Delphi installierten Runtime-/Design-Time-Packages.
 Eigene PAS/DCU/DCP-Dateien oder GetIt-Packages werden nicht benötigt. Port, Token, Berechtigungsdateien und die Clientregistrierung bleiben Konfiguration.
-Für Clients mit stdio-Anbindung wird zusätzlich die eigenständige `DAI.McpBridge.exe` neben der BPL bereitgestellt: Sie liest zeilenweise JSON-RPC von
-stdin, sendet authentifizierte HTTP-Anfragen an den MCP-Server der laufenden IDE und gibt Antworten über stdout zurück.
-Zusätzlich stellt dieselbe EXE mit `--launcher` den unabhängigen STDIO-Server `dai_start` bereit. Dieser kann Delphi starten, laufende IDEs prüfen
-und eine IDE auch ohne aktives DAI schließen. Die regulären Werkzeuge bleiben unter `dai` über HTTP beziehungsweise die bestehende STDIO-Brücke erreichbar.
+Die eigenständige `DAI.McpBridge.exe` gehört neben die BPL. Sie startet bei Bedarf den Broker für die aktuelle Windows-Anmeldung.
+Delphi meldet sich per Named Pipe an. KI-Clients erreichen den Broker über STDIO oder den optionalen lokalen HTTP-Endpunkt.
+Der Broker beantwortet die Werkzeugabfrage auch bei geschlossener IDE. Der separate STDIO-Eintrag `dai_start` kann Delphi ausdrücklich starten,
+laufende IDEs prüfen und eine IDE auch ohne aktives DAI schließen.
 
 Die bestehende Fehlersuche-Toolbar (`sDebugToolBar`) erhält einen DAI-Schalter mit Serverzustand und Port im Tooltip. Ein Klick startet/stoppt den Server;
 das Dropdown öffnet die DAI-Optionen/Berechtigungen oder setzt Sitzungsfreigaben zurück. DAI erstellt dafür keine eigene Toolbar.
@@ -30,8 +30,8 @@ Bei aktivem Server haben Fehler Vorrang vor Registrierungshinweisen. Alle Diagno
 Die Registrierungsprüfung läuft nach dem Package-Start, beim Aktivieren/Deaktivieren und nach Registrieren, Deregistrieren, Bereinigen oder Speichern der Einstellungen.
 Sie berücksichtigt den gewählten Verbindungsbereich und alle unterstützten KI-Clients. Fehlende weitere Clients stören eine vorhandene aktuelle Registrierung nicht.
 Während der beiden Zugriffszustände bleibt das Zugriffssymbol erhalten; der Tooltip enthält weiterhin den Registrierungshinweis. Die Prüfung schreibt keine Clientdateien.
-Gezählt werden authentifizierte MCP-POSTs nach den Transport-/Sitzungsprüfungen und erfolgreiche Session-DELETEs, auch wenn ein Tool einen Fehler meldet.
-Health-Abfragen und abgewiesene HTTP-Zugriffe verändern die Anzeige nicht. Der bestehende Statustimer aktualisiert sie alle 500 ms.
+Die Zugriffsanzeige zählt Werkzeugaufrufe, die der Broker an diese IDE weitergeleitet hat, auch wenn ein Werkzeug einen Fehler meldet.
+Abfragen am Broker verändern die Anzeige der IDE nicht. Der bestehende Statustimer aktualisiert sie alle 500 ms.
 Ein blauer Aufwärtspfeil ist als eigener Zustand „Neue DAI-Version verfügbar“ vorbereitet. Eine spätere Updateprüfung kann ihn über
 `TDAIIDEToolbar.SetUpdateAvailable(True, 'Versionsnummer')` setzen und mit `False` wieder löschen; standardmäßig ist er ausgeschaltet.
 Es gibt dafür noch keine automatische Updateprüfung oder Netzwerkabfrage. Fehler, Zugriffszustände und Registrierungsprobleme behalten Vorrang;
@@ -137,19 +137,18 @@ laufen; Status erneut prüfen. Auch ohne Token funktionieren die lokalen Prozess
 Manueller Aufruf (der Client kommuniziert anschließend über STDIN/STDOUT):
 
 ```text
-DAI.McpBridge.exe --launcher --url http://127.0.0.1:7331/mcp --ide "C:\Program Files (x86)\Embarcadero\Studio\37.0\bin\bds.exe" --dai-version 1.2.37
+DAI.McpBridge.exe --launcher --url http://127.0.0.1:7331/mcp --ide "C:\Program Files (x86)\Embarcadero\Studio\37.0\bin\bds.exe" --dai-version 1.2.39
 ```
 
 Alle automatisch registrierten Starthelfer und die Angaben für die manuelle Registrierung enthalten mit `--dai-version` die DAI-Version der registrierenden IDE.
-Der normale STDIO-Bridge-Aufruf verwendet ausschließlich `--url` und startet keine IDE. Die tatsächlich laufende Serverversion meldet DAI selbst beim MCP-Verbindungsaufbau.
-Die HTTP-Einträge benötigen ebenfalls keine Versionsangabe. Die registrierte Version des Starthelfers bleibt von der aktuell erreichbaren DAI-Version getrennt.
+Der reguläre STDIO-Aufruf verwendet `--stdio`. Die Broker-Version steht in der MCP-Initialisierung, die Version einer angeschlossenen IDE in `dai_instances_list`.
 
 ## Gemeinsame Verbindungsdaten
 
 Port und Bearer-Token werden standardmäßig für alle Delphi-Versionen und IDE-Profile desselben Windows-Benutzers gemeinsam verwendet.
-Die Option **„Port und Bearer-Token für alle Delphi-Versionen und Profile gemeinsam verwenden“** steht direkt über den Verbindungsfeldern.
-Wird sie deaktiviert, verwendet dieses IDE-Profil wieder eigene Verbindungsdaten. Andere Einstellungen wie Autostart, Logging und Referenzpfade
-bleiben IDE-spezifisch. Der Starthelfer startet weiterhin die bei der letzten Clientregistrierung hinterlegte `bds.exe`.
+Die Option **„Verbindungseinstellungen für alle Delphi-Versionen und Profile gemeinsam verwenden“** steht direkt über den Verbindungsfeldern.
+Wird sie deaktiviert, verwendet dieses IDE-Profil wieder eigene Verbindungsdaten. Der HTTP-Schalter folgt demselben Verbindungsbereich wie Port und Token.
+IDE-Autostart, Logging und Referenzpfade bleiben IDE-spezifisch. Der Starthelfer startet weiterhin die bei der letzten Clientregistrierung hinterlegte `bds.exe`.
 
 Der gemeinsame Bereich liegt unter `HKEY_CURRENT_USER\Software\DelphiAI\DAI\Connection` in der 64-Bit-Registryansicht.
 Beim ersten Laden wird dort ein vorhandenes gültiges lokales Port-/Token-Paar übernommen; ohne Altwerte werden Standardport und ein neuer Token verwendet.
@@ -231,7 +230,8 @@ enthalten keine Tokens.
 
 ## MCP-Server
 
-Der Server lauscht ausschließlich auf `127.0.0.1`, standardmäßig unter:
+Der HTTP-Endpunkt des Brokers ist standardmäßig ausgeschaltet. Für HTTP-Clients in den DAI-Optionen **HTTP-Endpunkt aktivieren** wählen.
+Der aktivierte Endpunkt lauscht ausschließlich auf `127.0.0.1`, mit dem voreingestellten Port unter:
 
 ```text
 http://127.0.0.1:7331/mcp
@@ -254,13 +254,11 @@ vorhandene Konfiguration und verschwindet erst nach bewusster Bereinigung des be
 
 Ein Bearer-Token muss keine GUID sein. DAI erzeugt standardmäßig eine kleingeschriebene GUID ohne geschweifte Klammern, weil dieses Format kompakt,
 zufällig sowie problemlos in HTTP-Headern und der verwalteten Codex-TOML-Konfiguration verwendbar ist. Über `Token erzeugen` kann ein neuer Wert erstellt
-werden. Bei einer vorhandenen Codex-Registrierung ist danach `Registrieren` aufzurufen, damit der neue Token dort ebenfalls gespeichert wird.
+werden. Bei vorhandenen HTTP-Registrierungen ist danach `Registrieren` aufzurufen, damit der neue Token in den HTTP-Clientkonfigurationen übernommen wird.
 
-Kann der konfigurierte Port nicht gebunden werden, bleibt das Design-Time-Package geladen. DAI wechselt den Port nicht automatisch, weil Codex sonst
-unbemerkt mit einer anderen IDE-Instanz verbunden werden könnte. Über die Windows-TCP-Tabelle werden PID und Prozessname des vorhandenen Listeners ermittelt
-und im IDE-Meldungsfenster sowie auf der DAI-Optionsseite angezeigt. Gehört der Listener zur aktuellen `bds.exe`, kann die TCP-Tabelle nicht zusätzlich
-bestimmen, welches BPL oder IDE-Plugin innerhalb dieses Prozesses den Socket geöffnet hat. Einen freien Port eintragen und im selben Dialog
-mit „Server starten“ erneut starten; dauerhaftes Speichern kann danach erfolgen.
+Ein belegter HTTP-Port lässt die IDE-Anbindung über Named Pipe bestehen. Unter Windows teilen sich RDP-Sitzungen den TCP-Portbereich.
+Für gleichzeitige HTTP-Nutzung je Anmeldung einen eigenen Port konfigurieren. STDIO funktioniert unabhängig von einem TCP-Port.
+Ein explizit mit `--http` eingerichteter Port kann weiterhin verfügbar sein, wenn Delphi einen anderen Port verwendet.
 
 DAI unterstützt den klassischen MCP-Initialisierungsablauf und die moderne `server/discover`-Methode. Bei Codex-Anfragen wird `_meta.threadId` ausgewertet.
 Dadurch können Session-Freigaben nach Projekt und Codex-Chat getrennt werden. Fehlt die Chat-ID, verwendet DAI ersatzweise die MCP-Transport-Session.
@@ -270,39 +268,44 @@ Klassische Transport-Sitzungen laufen nach 30 Minuten ohne Anfrage ab. Laufende 
 DAI entfernt abgelaufene Sitzungen beim nächsten Sessionzugriff oder Initialisieren gezielt. Bei 1.024 aktiven Sitzungen erhalten neue Initialisierungen
 HTTP 503 mit `Retry-After: 60`; bestehende Sitzungen bleiben gültig. Authentifiziertes `DELETE /mcp` mit `Mcp-Session-Id` beendet eine klassische Sitzung
 mit HTTP 204. Abgelaufene oder beendete IDs erhalten HTTP 404; der Client muss neu initialisieren. Moderne Anfragen bleiben ohne Transport-Sitzung.
-Die native stdio-Brücke versucht beim Schließen ihrer Eingabe, die klassische HTTP-Sitzung zu beenden.
+Die STDIO-Brücke verwendet pro Prozess eine eigene Sitzungskennung.
 
-## Eine aktive IDE und manueller Wechsel
+## Broker und Delphi-Instanzen
 
-Je Windowsbenutzer darf genau ein DAI-MCP-Server laufen. Die erste IDE, in der der Server erfolgreich startet, übernimmt. Andere IDE-Instanzen bleiben
-geladen und melden, dass DAI bereits in einer anderen IDE aktiv ist. Dies gilt auch zwischen Win32 und Win64, bei anderen Ports und über Delphi-Versionen
-hinweg, sofern die dort geladenen DAI-Packages diese Instanzsperre verwenden. Die Sperre enthält weder Port noch Architektur noch BDS-Versionsnummer.
+~~~text
+DAI.McpBridge.exe --stdio
+DAI.McpBridge.exe --http --bind 127.0.0.1 --port 7332
+~~~
 
-Die Umsetzung liegt vollständig in Delphi: Ein globales benanntes Windows-Kernelobjekt mit Benutzer-SID wird während der Serverlaufzeit gehalten.
-Ein normaler Stop gibt es nach vollständiger Listenerbereinigung frei; beim Prozessende schließt Windows die Handles. Wartende IDEs übernehmen nicht automatisch.
+`DAI.McpBridge.exe --help` zeigt die Optionen und die Version. Mit `--version` wird nur die Versionsnummer ausgegeben.
 
-Zum Wechseln unter `Tools → Options → Third Party → DAI` in der aktiven IDE **Server stoppen**, danach in der gewünschten IDE **Server starten** wählen.
-**Server starten** verwendet den aktuell eingetragenen Port und Bearer-Token, ohne den Optionsdialog zu schließen. Bei einem belegten Port kann direkt
-im selben Dialog ein anderer Wert ausprobiert werden. Der Status zeigt den tatsächlich laufenden Port. Port und Token werden mit **Speichern** oder **Registrieren**
-dauerhaft übernommen; Starten/Stoppen wirkt sofort und wird durch **Abbrechen** nicht rückgängig gemacht.
-Die Schaltflächen verändern weder die gespeicherte Autostart-Einstellung noch Berechtigungen oder Clientregistrierungen.
+`--stdio` beantwortet MCP-Anfragen über stdin und stdout. `--http` richtet am Hintergrundprozess einen lokalen Endpunkt ein und kehrt zurück.
+Der explizite Aufruf `--http` richtet unabhängig vom Optionsschalter einen HTTP-Endpunkt ein.
+Bind-Adresse und Port sind optional. Ohne expliziten Port verwendet `--http` den gemeinsam gespeicherten DAI-Port oder den Standard `7331`.
+Der Bearer-Token kommt aus `DAI_MCP_TOKEN` oder aus den gemeinsamen DAI-Verbindungseinstellungen des Windows-Benutzers.
+Für einen Windows-Start bei der Anmeldung kann derselbe `--http`-Aufruf als Autostart-Verknüpfung hinterlegt werden.
 
-Start/Stop kehren erst nach Abschluss zurück. Während Stop werden erneute Start-/Übernahmeaufrufe abgewiesen. Auf dem IDE-Hauptthread schließt DAI
-zuerst den Listener; ein Hilfsthread beendet danach die HTTP-Arbeiter, während `WaitFor` wartende `Synchronize`-Aufrufe verarbeitet. Socketbindungen
-und die Instanzsperre werden erst nach vollständigem Abschluss freigegeben. Fehler enthalten den tatsächlichen Winsock-Code und, sofern vorhanden,
-die eigenen Socketzustände vor/nach dem letzten Stop. Bei eingeschaltetem Zugriffslogging werden auch erfolgreiche Stopdiagnosen angezeigt.
+Der Broker bleibt beim Beenden von Delphi verfügbar. Mehrere Instanzen derselben Windows-Anmeldung können sich gleichzeitig anmelden.
+Named Pipe und der HTTP-Broker prüfen die Windows-Anmeldesitzung des Clientprozesses. Der Broker speichert den letzten bestätigten Werkzeugkatalog pro
+BDS-Exe-Pfad und Registry-Profil im Benutzerprofil. `tools/list` nutzt den Katalog einer eindeutig bestimmten IDE, ihren zuletzt gespeicherten Katalog oder den mitgelieferten DAI-Katalog.
 
-Listener und angenommene HTTP-Sockets werden vor ihrer Verwendung als nicht vererbbar markiert und geprüft (`SetHandleInformation`).
-Damit behalten IDE-Kindprozesse wie LSP-/Hilfsprogramme keinen DAI-Socket nach dessen Stop. Bereits von älteren Versionen vererbte Sockets
-werden erst mit dem Ende der betreffenden Prozesse freigegeben; nach dem Package-Austausch ist deshalb eine frische IDE-Sitzung erforderlich.
-Windows-Sockets sind standardmäßig vererbbar; siehe [Microsoft WSASocket](https://learn.microsoft.com/en-us/windows/win32/api/winsock2/nf-winsock2-wsasocketw)
-und [SetHandleInformation](https://learn.microsoft.com/en-us/windows/win32/api/handleapi/nf-handleapi-sethandleinformation).
-**MCP-Server beim IDE-Start automatisch starten** gilt nur beim Start der IDE bzw. beim Laden des Packages. Das Übernehmen der Optionen bewahrt den manuellen
-Laufzustand. Bei einem laufenden Server werden Port- und Tokenänderungen mit einem Neustart des Listeners angewendet; dabei bleibt die Instanzsperre gehalten.
+- `dai_instances_list` zeigt die verbundenen IDEs mit `instance_id`, BDS-Pfad, Registry-Profil, Architektur und PID.
+- `dai_target_tools` liest den Katalog einer ausgewählten IDE. Mit `bds_path` und `registry_key` funktioniert die Abfrage auch offline.
+- `dai_ide_start` startet eine bereits bestätigte Installation und ihr Profil über beide Transporte. Die Start-/Beendigungserlaubnis muss aktiv sein.
+- Ein verbundenes Ziel reicht für Aufrufe ohne Auswahl. Bei mehreren passenden IDEs gibt der Broker einen Auswahlfehler zurück.
+- Das optionale Werkzeugargument `ide` wählt das Ziel. `bds_path` und `registry_key` adressieren dieselbe Installation und dasselbe Profil nach
+  einem Neustart. `architecture` und `pid` helfen bei der Auswahl unter mehreren passenden Instanzen.
+  `instance_id` bindet einen Folgeaufruf an genau die bisherige Instanz, etwa beim Debuggen.
+- STDIO kann mit `--ide <BDS-Exe-Pfad> --registry-key <IDE-Registry-Key>` eine Standard-IDE verwenden. Das Werkzeugargument hat Vorrang.
 
-Win32 und Win64 verwenden bei gleichem BDS-Benutzerprofil weiterhin dieselben DAI-Einstellungen für Port und Token. Andere Delphi-Versionen bzw. eigene
-IDE-Profile können andere Einstellungen besitzen. Nach einem Wechsel müssen die Clientregistrierungen zum Port, Token und Bridge-Pfad der neuen aktiven IDE passen.
-`ide_status` zeigt dazu `active`, `ide_architecture`, `ide_process_id`, `ide_executable`, `package_file` und `package_registry_key`.
+Beispiel für `ide_status`:
+
+~~~json
+{"ide":{"bds_path":"C:\\Program Files (x86)\\Embarcadero\\Studio\\37.0\\bin\\bds.exe","registry_key":"Software\\Embarcadero\\BDS\\37.0"}}
+~~~
+
+Der DAI-Schalter in Delphi meldet diese IDE an oder ab. Bestehende HTTP-Endpunkte bleiben dabei erreichbar. Werkzeuge für eine gerade
+geschlossene IDE liefern bis zur erneuten Anmeldung einen Fehler. Nach einem Verbindungsabbruch prüft der Client den Zustand vor einer Wiederholung.
 
 Beim Öffnen des DAI-Iconmenüs werden sichtbare und wartende Hints abgebrochen und der sichtbare Mauszeiger auf den Pfeil gesetzt.
 Die Cursorwahl der IDE bleibt dabei unverändert; spätere Mausnachrichten bestimmen wieder den passenden Zeiger.
@@ -755,6 +758,29 @@ Zum Lesen des späteren Status nur die tatsächlich zurückgegebene ID übergebe
 {"request_id":"<zurückgegebene ID>"}
 ```
 
+## Aktiver Editor-Kontext
+
+`editor_context` bündelt Projektgruppe, aktives Projekt und die aktive Quelleditor-Ansicht mit einsbasierter Cursorzeile und Editorspalte.
+`include_open_files: true` fügt die geladenen IDE-Dateien hinzu. `include_selection: true` fragt separat den ausgewählten Text samt Positionen ab,
+auch im Standardmodus `position`.
+
+| `mode` | Inhalt |
+| --- | --- |
+| `position` | Cursorposition, ohne Quelltext zu lesen, sofern keine Auswahl angefordert ist. |
+| `lines` | Die Cursorzeile oder die von der Auswahl berührten Zeilen, mit `lines_before` und `lines_after` (je Standard 5, höchstens 200). |
+| `enclosing` | Vollständige umgebende Delphi-Methode oder Typdeklaration mit relativer Cursorposition, soweit eindeutig erkannt. |
+| `adjacent_blocks` | Vollständige Pascal-Nachbarblöcke beiderseits der Auswahl bzw. des Cursors, mit `blocks_before` und `blocks_after` (je Standard 1, höchstens 10). |
+
+```json
+{"mode":"lines","lines_before":3,"lines_after":5,"include_selection":true,"include_open_files":true}
+```
+
+Der Text kommt aus dem aktuellen Editorpuffer und enthält ungespeicherte Änderungen. Für Text gilt dieselbe Leseprüfung wie bei `file_read`.
+Bei einem Editorwechsel während der Freigabe gibt DAI keinen Text aus. Bei fehlender oder nicht unterstützter Auswahl, unklaren Blockgrenzen
+oder einem zu kleinen Textlimit die Statusfelder in der Antwort prüfen. `maximum_characters` begrenzt Auswahl und Kontext zusammen
+(Standard 16000, höchstens 65536). DAI gibt einen zu großen Block nicht als vollständigen Block aus. Der Debugzustand bleibt in `debugger_status`.
+Editor-Cursorspalten sind visuell. Spalten in Auswahl und Blöcken zählen UTF-16-Codeeinheiten, jeweils ab 1. Auswahl- und Blockenden sind exklusiv.
+
 ## Code Insight und Delphi-LSP
 
 DAI greift nicht als zweiter JSON-RPC-Client auf die privaten Standard-I/O-Pipes der von Delphi gestarteten `DelphiLSP.exe` zu. Stattdessen verwendet es den
@@ -912,6 +938,7 @@ Bei abweichend konfigurierten Werkzeugen kann `output_codepage` explizit gesetzt
 
 - `ide_status`
 - `open_files_list`
+- `editor_context`
 - `projects_list`
 - `package_is_installed`
 - `project_files_list`
@@ -940,6 +967,7 @@ Bei abweichend konfigurierten Werkzeugen kann `output_codepage` explizit gesetzt
 - `form_component_properties`
 - `form_palette_list`
 - `debugger_status`
+- `ui_window_inspect`
 - `debugger_processes_list`
 - `debugger_cursor_expression`
 - `debugger_evaluation_status`
@@ -980,6 +1008,8 @@ Bei abweichend konfigurierten Werkzeugen kann `output_codepage` explizit gesetzt
 - `ui_message_box`
 - `ui_input_box`
 - `ui_balloon_hint`
+- `ui_send_keys`
+- `ui_control_click`
 - `codex_register`
 - `codex_unregister`
 - `clients_register`
@@ -1001,7 +1031,9 @@ Bei abweichend konfigurierten Werkzeugen kann `output_codepage` explizit gesetzt
 
 ## KI-Client-Registrierung
 
-Die Optionsseite zeigt über der Ergebnisliste zehn kompakte Statusfelder: **Co**, **CC**, **CD**, **Ei**, **GC**, **GD**, **He**, **LM**, **OC**, **M**.
+Das Feld **DAI** rechts neben den Clientfeldern zeigt den Betriebsstatus. Grün steht für verbunden, Gelb für eine zu prüfende Verbindung, Rot für einen Laufzeitfehler und Grau für inaktiv. Der Tooltip nennt den Grund.
+
+Die Optionsseite zeigt über der Ergebnisliste zehn kompakte Clientfelder: **Co**, **CC**, **CD**, **Ei**, **GC**, **GD**, **He**, **LM**, **OC**, **M**.
 Die Kürzel stehen für Codex, Claude Code, Claude Desktop, Eigent, Gemini CLI, Gemini Desktop, Hermes, LM Studio, OpenClaw und manuelle Registrierung.
 Dunkelgrau bedeutet nicht erkannt, Hellgrau inaktiv/nicht registriert, Rot notwendige Aktualisierung oder Fehler, Gelb einen Prüfhinweis,
 Grün eine vorhandene aktuelle Registrierung und Blau eine manuelle Bestätigung. Maus-Hints nennen Client und Status; ein Klick oder Enter/Leertaste
@@ -1012,7 +1044,7 @@ bei der Registrierung werden nur erkannte Clients eingerichtet. Mit einer konkre
 
 | Client-ID | Client | Standardkonfiguration / Anschluss |
 | --- | --- | --- |
-| `codex` | Codex App / CLI / IDE | `%USERPROFILE%\.codex\config.toml`; HTTP mit Bearer-Header |
+| `codex` | Codex App / CLI / IDE | `%USERPROFILE%\.codex\config.toml`; native `DAI.McpBridge.exe --stdio` |
 | `claude-code` | Claude Code CLI / VS Code | `%USERPROFILE%\.claude.json`; `mcpServers.dai`, `type: http` |
 | `claude-desktop` | Claude Desktop | `%APPDATA%\Claude\claude_desktop_config.json`; native `DAI.McpBridge.exe` über stdio |
 | `gemini` | Gemini CLI / Code Assist | `%USERPROFILE%\.gemini\settings.json`; `mcpServers.dai`, `httpUrl` |
@@ -1023,7 +1055,7 @@ bei der Registrierung werden nur erkannte Clients eingerichtet. Mit einer konkre
 | `gemini-desktop` | Gemini Desktop / Consumer | Kein belegter allgemeiner lokaler MCP-Konfigurationsweg; verständlicher Hinweis statt Konfigurationsdatei |
 
 Eigent kann den lokalen DAI-HTTP-Endpunkt mit `Authorization: Bearer <Token>` verwenden, soweit die installierte Version HTTP unterstützt. Bei stdio-Einrichtung:
-`DAI.McpBridge.exe --url http://127.0.0.1:7331/mcp` und Umgebungsvariable `DAI_MCP_TOKEN`. Den aktuellen Port und Token aus den DAI-Optionen übernehmen.
+`DAI.McpBridge.exe --stdio`. Für HTTP den aktuellen Port und Token aus den DAI-Optionen übernehmen.
 
 Pfadüberschreibungen werden berücksichtigt: `CODEX_HOME`, `CLAUDE_CONFIG_DIR`, `GEMINI_CLI_HOME`, `HERMES_HOME`, `OPENCLAW_CONFIG_PATH` und `OPENCLAW_STATE_DIR`.
 `GEMINI_CLI_HOME` bezeichnet den Elternordner von `.gemini`. Mehrdeutige Hermes-/OpenClaw-Profile und schreibgeschützte OpenClaw-Konfigurationen werden mit Hinweis ausgelassen.
@@ -1032,7 +1064,10 @@ Vor vorhandenen Änderungen wird eine Sicherung angelegt. JSON-, JSON5- und unte
 Unmarkierte DAI-Einträge und nachträglich geänderte verwaltete Einträge gelten als Konflikt. Ein Eigent-Pfad wird nicht aus dem Firefox-Vorbild übernommen, ohne dessen Schema zu belegen.
 Neue Dateien und Sicherungen mit Token erhalten private Windows-Dateirechte. Der Status enthält keine Tokenwerte.
 
-Die native Delphi-Brücke muss **neben dem DAI-Package** liegen. `Build.ps1` baut beide. Claude Desktop erhält den Token als Umgebungsvariable, nicht als Befehlszeilenargument.
+Zum Austausch einer laufenden Bridge die betroffenen Bridge-Prozesse zuerst beenden.
+Die automatische Einrichtung verwendet die Delphi-Brücke neben dem Package. `Build.ps1` baut beide.
+Die Prüfung einer bestehenden Registrierung akzeptiert eine Bridge mit passender STDIO-Broker-Version auch aus einem anderen Verzeichnis.
+Ein gemeinsamer Starthelfer kann ein anderes gültiges Delphi-Profil adressieren. Der frühere `--url`-Modus verwendet `DAI_MCP_TOKEN`.
 Nach Änderungen von Port, Token oder Registrierung die betroffenen MCP-Verbindungen neu laden bzw. den KI-Client neu starten.
 
 Dokumentation: [Codex](https://developers.openai.com/codex/mcp/), [Claude Code](https://code.claude.com/docs/en/mcp),
@@ -1074,7 +1109,7 @@ Die Optionsseite zeigt den Status folgender Dateien über `FileExists` und die D
 Ohne `CODEX_HOME` verwendet DAI ausdrücklich `%USERPROFILE%`. `TPath.GetHomePath` zeigt unter Windows auf `%APPDATA%` und ist für diese benutzerspezifischen Codex-Pfade ungeeignet.
 Beim nächsten Registrieren entfernt DAI ausschließlich eigene markierte Altinhalte unter `%APPDATA%`.
 
-Der persönliche Skill liegt unter `.agents\skills`; ein Verzeichnis `.skills` wird von DAI nicht verwendet. Der Skill enthält nur Arbeitsanweisungen. Port und Bearer-Token stehen ausschließlich im verwalteten Block der `.codex\config.toml`. Nach einer Änderung von Port oder Token ist erneut `Registrieren` auszuführen und Codex neu zu starten.
+Der persönliche Skill liegt unter `.agents\skills`; ein Verzeichnis `.skills` wird von DAI nicht verwendet. Der Skill enthält Arbeitsanweisungen. Der primäre Codex-Eintrag startet die Bridge über STDIO. Der Starthelfer behält die HTTP-Verbindungsdaten für den alten HTTP-Endpunkt als Ausweichweg.
 
 „Registrieren“ ergänzt ausschließlich einen markierten DAI-Block und den verwalteten Skill. „Deregistrieren“ entfernt nur diese verwalteten Inhalte.
 
@@ -1167,6 +1202,45 @@ weil die verwendeten öffentlichen ToolsAPI-Getter diese Angaben nicht liefern.
 `debugger_control(action)` unterstützt `pause`, `continue`, `step_into`, `step_over`, `step_out` und `detach` mit Prüfung des aktuellen Prozesszustands.
 Starten/Beenden erfolgt über `project_run` und `project_stop`. Ein bereits laufender Debugger wird durch `project_run` nicht unbeabsichtigt neu gestartet.
 Haltepunkte, Debugger-Steuerung, Status und Debugger-Auflistungen verwenden die Ausführungs-/Debuggerberechtigung.
+
+### Lokale Anwendungsfenster, Tastenkürzel und Buttons
+
+`debugger_windows_list` liefert Fenster und Controls. `ide_dialog_inspect`, `ide_dialog_click` und
+`ide_dialog_close` arbeiten mit VCL-Dialogen innerhalb der Delphi-IDE. Für Fenster der laufenden Anwendung
+und anderer lokaler Windows-Prozesse stehen `ui_window_inspect`, `ui_send_keys` und `ui_control_click` bereit.
+Alle drei verwenden die globale Ausführungsfreigabe und benötigen kein aktives Delphi-Projekt.
+
+`ui_window_inspect(window_handle, maximum_controls, timeout_ms)` bestätigt das konkrete lokale Fenster,
+seinen Prozess und die sichtbaren Controlmetadaten. Es liefert einen kurzlebigen `snapshot_token` und die
+Controlhandles. Eingabefeldtexte und DAI-Freigabedialoge werden ausgelassen. Der Snapshot bindet nachfolgende
+Aktionen an den beobachteten Prozess und Fensterstand; bei Veränderungen erneut erfassen.
+
+`ui_send_keys` erwartet `target` und ein `keys`-Array für einen Tastendruck beziehungsweise ein Tastenkürzel.
+Bei `target: "window"` ist der Snapshot erforderlich. DAI aktiviert dieses Fenster und prüft den tatsächlichen
+Vordergrund unmittelbar vor der Eingabe. `target: "system"` wählt ausdrücklich die globale Windows-Eingabe und
+verwendet keinen Snapshot. Die aktuell gedrückten Modifikatortasten werden berücksichtigt.
+
+Nach dem Erfassen des Anwendungsfensters lässt sich beispielsweise das Logfenster mit diesem Tastenkürzel öffnen:
+
+```json
+{"target":"window","snapshot_token":"<Token aus ui_window_inspect>","keys":["CTRL","SHIFT","ALT","L"]}
+```
+
+Für eine einzelne Taste besteht `keys` etwa aus `["ENTER"]` oder `["F5"]`. Jeder Aufruf beschreibt einen
+Tastendruck; mehrere Aufrufe bilden eine Folge. Eingefügte Events und gegebenenfalls erforderliches Loslassen
+werden getrennt gemeldet. `handled: null` bedeutet, dass die Verarbeitung durch die Anwendung noch zu prüfen ist.
+Externe Fokuswechsel und Windows-Eingabebeschränkungen können die Zustellung beeinflussen.
+
+`ui_control_click(snapshot_token, control_handle)` prüft einen zuvor erfassten aktivierten nativen Button und
+reiht `BM_CLICK` asynchron in die Windows-Nachrichtenwarteschlange ein, etwa für „Neu laden“ im Logfenster.
+`queued` bestätigt das Einreihen; danach mit Fenster-/Debuggerstatus oder der fachlichen Anzeige prüfen, was die Anwendung
+verarbeitet hat. Controlklassen ohne unterstützte Buttonsemantik erhalten einen erklärten Fehler. Für IDE-eigene VCL-Dialogbuttons
+die vorhandenen `ide_dialog_*`-Werkzeuge verwenden; deren Beschriftungen werden im neuen lokalen Snapshot ausgelassen.
+
+Diese Werkzeuge bedienen das lokale Windows-System. Fenster auf einem Remote-Debuggerrechner benötigen eine
+Steuerungsmöglichkeit auf diesem Rechner. Eine vom Debugger gemeldete Prozess-ID allein belegt keinen lokalen Prozess.
+[Windows-Tastatureingabe](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-sendinput),
+[Buttonnachricht](https://learn.microsoft.com/en-us/windows/win32/controls/bm-click).
 
 ### Externe Prozesse und Remote-Debugging
 

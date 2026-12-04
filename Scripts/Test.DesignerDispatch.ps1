@@ -9,8 +9,11 @@ if ([string]::IsNullOrWhiteSpace($BdsRoot)) { $BdsRoot = 'C:\Program Files (x86)
 $projectRoot = Split-Path -Parent $PSScriptRoot
 $sourceDirectory = Join-Path $projectRoot 'Source'
 $sourcePath = Join-Path $sourceDirectory 'h5u.DAI.MCP.Tools.pas'
+$catalogPath = Join-Path $sourceDirectory 'h5u.DAI.MCP.Catalog.pas'
 $sourceText = [IO.File]::ReadAllText($sourcePath)
+$catalogText = [IO.File]::ReadAllText($catalogPath)
 $sourceHash = (Get-FileHash -LiteralPath $sourcePath -Algorithm SHA256).Hash
+$catalogHash = (Get-FileHash -LiteralPath $catalogPath -Algorithm SHA256).Hash
 $fixtureDirectory = Join-Path $PSScriptRoot 'DesignerDispatchTests'
 $generatedDirectory = Join-Path $projectRoot 'Build\Tests-DesignerDispatch-ProductionBranch'
 $utf8Bom = [Text.UTF8Encoding]::new($true)
@@ -29,7 +32,8 @@ $helpers = @()
 foreach ($name in @('JsonObjectFromText', 'AddTool', 'StrictArgumentString', 'RequiredArgumentString',
     'StrictArgumentStringArray', 'StrictArgumentInteger', 'StrictArgumentBoolean', 'ValidateDesignerNumber',
     'ValidateDesignerArguments', 'RequirePermission', 'RequireFileReadPermission')) {
-    $helpers += Extract-One "(?<body>^(?:function|procedure) $name\(.*?^end;\r?\n)" $name
+    $helperSource = if ($name -in @('JsonObjectFromText', 'AddTool')) { $catalogText } else { $sourceText }
+    $helpers += Extract-One "(?<body>^(?:function|procedure) $name\(.*?^end;\r?\n)" $name $helperSource
 }
 $dispatchSource = $sourceText.Substring($sourceText.IndexOf('class function TDAIMCPTools.CallTool('))
 $branches = @(
@@ -38,7 +42,7 @@ $branches = @(
 )
 $schemas = @()
 foreach ($name in $toolNames) {
-    $schemas += Extract-One "(?<body>^  AddTool\(\s*Result,\s*'$name',.*?\);\r?\n)" "$name schema"
+    $schemas += Extract-One "(?<body>^  AddTool\(\s*Result,\s*'$name',.*?\);\r?\n)" "$name schema" $catalogText
 }
 $header = @'
 unit DAI.DesignerDispatch.ProductionBranch;
@@ -72,7 +76,7 @@ foreach ($region in @($helpers) + @($branches) + @($schemas)) {
 }
 New-Item -ItemType Directory -Force -Path $generatedDirectory | Out-Null
 [IO.File]::WriteAllText((Join-Path $generatedDirectory 'DAI.DesignerDispatch.ProductionBranch.pas'), $generatedText, $utf8Bom)
-[IO.File]::WriteAllText((Join-Path $generatedDirectory 'production-source.sha256'), "$sourceHash  $sourcePath$crlf", $utf8Bom)
+[IO.File]::WriteAllText((Join-Path $generatedDirectory 'production-source.sha256'), "$sourceHash  $sourcePath$crlf$catalogHash  $catalogPath$crlf", $utf8Bom)
 $resourceOutput = Join-Path $generatedDirectory 'dai-test-as-invoker.res'
 $resourceScript = Join-Path $generatedDirectory 'dai-test-as-invoker.rc'
 [IO.File]::WriteAllText($resourceScript, [IO.File]::ReadAllText((Join-Path $fixtureDirectory 'dai-test-as-invoker.rc')), [Text.Encoding]::ASCII)
@@ -113,6 +117,7 @@ foreach ($currentPlatform in $platforms) {
     }
     finally { $process.Dispose() }
 }
-if ((Get-FileHash -LiteralPath $sourcePath -Algorithm SHA256).Hash -ne $sourceHash) {
+if ((Get-FileHash -LiteralPath $sourcePath -Algorithm SHA256).Hash -ne $sourceHash -or
+        (Get-FileHash -LiteralPath $catalogPath -Algorithm SHA256).Hash -ne $catalogHash) {
     throw 'Production MCP changed during tests; rerun.'
 }

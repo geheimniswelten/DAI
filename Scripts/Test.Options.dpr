@@ -825,6 +825,47 @@ begin
   end;
 end;
 
+procedure CheckHTTPOptInOptions;
+var
+  LHost: TForm;
+  LFrame: TDAIOptionsFrame;
+  LHTTP: TCheckBox;
+  LApplicationHandle: HWND;
+begin
+  TestStage := 'HTTP opt-in';
+  TDAISettings.Reset;
+  TDAISettings.Instance.HTTPEnabled := False;
+  TDAIRuntime.Reset;
+  LHost := TForm.CreateNew(nil);
+  LApplicationHandle := Application.Handle;
+  try
+    LHost.Visible := False;
+    Application.Handle := LHost.Handle;
+    LFrame := TDAIOptionsFrame.Create(LHost);
+    LFrame.Visible := False;
+    LFrame.Parent := LHost;
+    LFrame.LoadFromSettings;
+    LHTTP := LFrame.FindComponent('DAIHTTPEnabledCheckBox') as TCheckBox;
+    Check(Assigned(LHTTP) and not LHTTP.Checked, 'HTTP opt-in starts unchecked');
+    Check(not EditControl(LFrame, True).Enabled and not EditControl(LFrame, False).Enabled, 'Inactive HTTP edits are disabled');
+    ButtonControl(LFrame, 'Server starten').Click;
+    Check(TDAIRuntime.ServerActive and not TDAIRuntime.CapturedHTTPEnabled and (TDAIRuntime.ServerPort = 0),
+      'Manual DAI start works without an HTTP listener');
+    ButtonControl(LFrame, 'Server stoppen').Click;
+
+    LHTTP.Checked := True;
+    Check(EditControl(LFrame, True).Enabled and EditControl(LFrame, False).Enabled, 'Opting in enables the HTTP configuration');
+    ButtonControl(LFrame, 'Server starten').Click;
+    Check(TDAIRuntime.ServerActive and TDAIRuntime.CapturedHTTPEnabled and (TDAIRuntime.ServerPort = TDAISettings.Instance.Port),
+      'Manual start uses the current HTTP opt-in');
+    Check(not TDAISettings.Instance.HTTPEnabled and (TDAISettings.Instance.SaveCount = 0),
+      'Manual start does not persist the HTTP draft');
+  finally
+    Application.Handle := LApplicationHandle;
+    LHost.Free;
+  end;
+end;
+
 procedure RunChecks;
 var
   LFrame: TDAIOptionsFrame;
@@ -1112,7 +1153,7 @@ begin
     Check(TDAISettings.Instance.ConnectionRefreshCount = 1, 'Opening options refreshes external connection changes before displaying credentials');
     Check(LCheckBox.Top < LPortEdit.Top, 'Connection scope sits immediately before port and token controls');
     Check(LCheckBox.ShowHint and (Pos('IDE-Profil', LCheckBox.Hint) > 0), 'Connection scope hint explains the local IDE profile');
-    Check(Pos('Andere DAI-Einstellungen bleiben IDE-spezifisch', LCheckBox.Hint) > 0, 'Connection scope does not imply sharing other options');
+    Check(Pos('HTTP-Aktivierung, Port', LCheckBox.Hint) > 0, 'Connection scope hint includes the HTTP setting');
     Check(Pos('Speichern oder Registrieren', LCheckBox.Hint) > 0, 'Connection scope explains deferred persistence');
     LPortEdit.Text := ' 7223 ';
     LTokenEdit.Text := ' synthetic-shared-draft-token ';
@@ -1954,6 +1995,7 @@ var
   LFrame: TDAIOptionsFrame;
   LApplicationHandle: HWND;
   LPanels: array[0..9] of TPanel;
+  LActivation: TPanel;
   LClients: TJSONArray;
   LStatus, LCodex, LCodexInfo: TJSONObject;
   LCombo: TComboBox;
@@ -1986,6 +2028,7 @@ var
   begin
     for I := 0 to 9 do
       LPanels[I] := LFrame.FindComponent('DAIClientStatusPanel' + IntToStr(I)) as TPanel;
+    LActivation := LFrame.FindComponent('DAIActivationStatusPanel') as TPanel;
     LEigent := LFrame.FindComponent('DAIManualEigentCheckBox') as TCheckBox;
     LGemini := LFrame.FindComponent('DAIManualGeminiDesktopCheckBox') as TCheckBox;
     LManual := ManualRegistrationControl(LFrame);
@@ -2040,6 +2083,32 @@ begin
       end;
     end;
     Check(LPanels[9].Left + LPanels[9].Width <= LMemo.Left + LMemo.Width, 'The overview fits inside the existing detail width');
+    Check(Assigned(LActivation), 'Dedicated DAI activation field exists');
+    Check((LActivation.Caption = 'DAI') and LActivation.ShowHint and (LActivation.Hint <> ''), 'Activation field has identity and hint');
+    Check((LActivation.Top = LPanels[9].Top) and (LPanels[9].Left + LPanels[9].Width < LActivation.Left) and
+      (LActivation.Left + LActivation.Width <= LMemo.Left + LMemo.Width), 'Activation fits beside the client fields with a gap');
+    Check(LActivation.Color = clSilver, 'Stopped broker is gray');
+    Check(TDAIRuntime.StartServer(7331, 'fixture', True), 'Start broker for activation status');
+    LFrame.LoadFromSettings;
+    Check(LActivation.Color = TColor(RGB(130,210,140)), 'Connected broker is green');
+    Check(LPanels[0].Color = TColor(RGB(235,110,110)), 'Green activation does not change a red client status');
+    TDAIRuntime.SimulatedDisconnected := True;
+    LFrame.LoadFromSettings;
+    Check(LActivation.Color = TColor(RGB(255,220,100)), 'Reconnect is yellow');
+    Check(Pos('wiederhergestellt', LActivation.Hint) > 0, 'Reconnect has a specific hint');
+    TDAIRuntime.SimulatedDisconnected := False;
+    TDAIRuntime.SimulatedHTTPPending := True;
+    LFrame.LoadFromSettings;
+    Check(LActivation.Color = TColor(RGB(255,220,100)), 'Unconfirmed requested HTTP is yellow');
+    Check(Pos('HTTP-Endpunkt', LActivation.Hint) > 0, 'Unconfirmed HTTP has a specific hint');
+    TDAIRuntime.SimulatedHTTPPending := False;
+    TDAIRuntime.SimulatedError := 'isolated broker failure';
+    LFrame.LoadFromSettings;
+    Check(LActivation.Color = TColor(RGB(235,110,110)), 'Runtime error is red');
+    Check(Pos('isolated broker failure', LActivation.Hint) > 0, 'Runtime error has a diagnostic hint');
+    TDAIRuntime.Reset;
+    LFrame.LoadFromSettings;
+    Check(LActivation.Color = clSilver, 'Stopped broker returns to gray');
     Check(LPanels[0].Color = TColor(RGB(235,110,110)), 'Required Codex update is red');
     Check(LPanels[1].Color = TColor(RGB(130,210,140)), 'An existing current registration is green');
     Check(LPanels[2].Color = clGray, 'An undetected client is dark gray');
@@ -2643,6 +2712,7 @@ begin
     Application.Initialize;
     Application.ShowMainForm := False;
     RunChecks;
+    CheckHTTPOptInOptions;
     CheckLifecycleOptions;
     CheckConnectionScopeOptions;
     CheckPortManagementOptions;

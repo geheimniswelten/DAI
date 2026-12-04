@@ -349,7 +349,7 @@ class LexicalContentTests(unittest.TestCase):
 class ShippedSchemaTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
-        cls.content = verify.read_project_text(verify.SOURCE / "h5u.DAI.MCP.Tools.pas")
+        cls.content = verify.read_project_text(verify.SOURCE / "h5u.DAI.MCP.Catalog.pas")
 
     def extract(self, content: str, version: float) -> dict[str, dict]:
         errors: list[str] = []

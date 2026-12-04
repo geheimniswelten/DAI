@@ -13,6 +13,7 @@ SOURCE = ROOT / "Source"
 MAX_LINE_LENGTH = 180
 
 REQUIRED_TOOLS = {
+    "editor_context",
     "ide_ai_status",
     "project_tools_list",
     "project_tool_call",
@@ -108,6 +109,9 @@ REQUIRED_TOOLS = {
     "ui_message_box",
     "ui_input_box",
     "ui_balloon_hint",
+    "ui_window_inspect",
+    "ui_send_keys",
+    "ui_control_click",
     "codex_registration_status",
     "codex_register",
     "codex_unregister",
@@ -340,11 +344,20 @@ def check_frame_resources(errors: list[str]) -> None:
         if not re.search(r"<DesignClass>TFrame</DesignClass>", reference_body, flags=re.IGNORECASE):
             fail(errors, f"DAI.dproj: DesignClass=TFrame für {path.name} fehlt")
 
+BRIDGE_ONLY_UNITS = {"h5u.DAI.Broker.HTTP", "h5u.DAI.Broker.MCP", "h5u.DAI.Broker.Router"}
+LEGACY_TEST_UNITS = {"h5u.DAI.MCP.Server"}
+BRIDGE_UNITS = BRIDGE_ONLY_UNITS | {"h5u.DAI.Bridge.Version", "h5u.DAI.Broker.Pipe", "h5u.DAI.MCP.Catalog", "h5u.DAI.MCP.Sessions"}
+
+
 def check_package_references(errors: list[str]) -> None:
     dpk = read_project_text(ROOT / "DAI.dpk")
     for path in sorted(SOURCE.glob("*.pas")):
         expected = f"{path.stem} in 'Source\\{path.name}'"
-        if expected.lower() not in dpk.lower():
+        in_package = expected.lower() in dpk.lower()
+        if path.stem in BRIDGE_ONLY_UNITS | LEGACY_TEST_UNITS:
+            if in_package:
+                fail(errors, f"DAI.dpk enthält die getrennte Unit {path.name}")
+        elif not in_package:
             fail(errors, f"DAI.dpk referenziert {path.name} nicht korrekt")
     if "package DAI;" not in dpk:
         fail(errors, "Package heißt nicht DAI")
@@ -390,8 +403,18 @@ def check_dproj(errors: list[str]) -> None:
         fail(errors, "DAI.dproj verwendet nicht DAI.dpk")
     for path in sorted(SOURCE.glob("*.pas")):
         reference = f'Source\\{path.name}'
-        if reference.lower() not in text.lower():
+        in_package = reference.lower() in text.lower()
+        if path.stem in BRIDGE_ONLY_UNITS | LEGACY_TEST_UNITS:
+            if in_package:
+                fail(errors, f"DAI.dproj enthält die getrennte Unit {path.name}")
+        elif not in_package:
             fail(errors, f"DAI.dproj referenziert {path.name} nicht")
+    bridge_dpr = read_project_text(ROOT / "DAI.McpBridge.dpr")
+    bridge_dproj = read_project_text(ROOT / "DAI.McpBridge.dproj")
+    for name in sorted(BRIDGE_UNITS):
+        reference = f"Source\\{name}.pas"
+        if not (SOURCE / f"{name}.pas").is_file() or reference not in bridge_dpr or reference not in bridge_dproj:
+            fail(errors, f"DAI.McpBridge: direkte Projektreferenz für {name} fehlt")
     ns = {"msbuild": "http://schemas.microsoft.com/developer/msbuild/2003"}
     suffix = tree.find("msbuild:PropertyGroup[@Condition=\"'$(Base)'!=''\"]/msbuild:DllSuffix", ns)
     if suffix is None or (suffix.text or "").lower() != "$(auto)":
@@ -741,7 +764,8 @@ def extract_tool_schemas(content: str, errors: list[str], compiler_version: floa
 
 
 def check_tools(errors: list[str]) -> None:
-    source = read_project_text(SOURCE / "h5u.DAI.MCP.Tools.pas")
+    source = (read_project_text(SOURCE / "h5u.DAI.MCP.Tools.pas") + "\n" +
+              read_project_text(SOURCE / "h5u.DAI.MCP.Catalog.pas"))
     for compiler_version in (35.0, 36.0, 37.0):
         branch_errors: list[str] = []
         content, conditional_errors = preprocess_pascal(source, compiler_version)
@@ -1035,7 +1059,7 @@ def supported_windows_property_text(dproj: str) -> str:
 
 
 def check_version_consistency(errors: list[str]) -> None:
-    expected = "1.2.37"
+    expected = "1.2.39"
     consts = read_project_text(SOURCE / "h5u.DAI.Consts.pas")
     dproj = read_project_text(ROOT / "DAI.dproj")
     test_client = read_project_text(ROOT / "Test-MCP.ps1")
@@ -1105,6 +1129,12 @@ def check_bearer_authentication_and_registration_paths(errors: list[str]) -> Non
     server = read_project_text(SOURCE / "h5u.DAI.MCP.Server.pas")
     registration = read_project_text(SOURCE / "h5u.DAI.Codex.Registration.pas")
     tools = read_project_text(SOURCE / "h5u.DAI.MCP.Tools.pas")
+    broker_http = read_project_text(SOURCE / "h5u.DAI.Broker.HTTP.pas")
+
+    for required in ("OnParseAuthentication := HandleParseAuthentication", "ARequestInfo.AuthPassword", "SameToken(", 'Bearer realm="DAI"',
+                     "TryFindIPv4PeerProcess(", "DAIProcessSharesBrokerLogon("):
+        if required not in broker_http:
+            fail(errors, f"HTTP-Broker: Bearer-Prüfung fehlt: {required}")
 
     if "FHTTPServer.OnParseAuthentication := HandleParseAuthentication" not in server:
         fail(errors, "h5u.DAI.MCP.Server.pas: Indy benötigt einen OnParseAuthentication-Handler für Bearer")
@@ -1126,7 +1156,7 @@ def check_bearer_authentication_and_registration_paths(errors: list[str]) -> Non
         fail(errors, "Codex- und Skill-Registrierung darf TPath.GetHomePath unter Windows nicht verwenden")
     if "LegacyApplicationDataDirectory" not in registration or "RemoveLegacyRegistration" not in registration:
         fail(errors, "h5u.DAI.Codex.Registration.pas: DAI muss eigene Altregistrierungen unter APPDATA bereinigen")
-    for required in (".codex\\config.toml", ".agents\\skills\\", 'http_headers = { Authorization = ', "TomlQuotedString('Bearer "):
+    for required in (".codex\\config.toml", ".agents\\skills\\", "['--stdio']", "TomlQuotedString(BridgeFileName)", "DAI_MCP_TOKEN = "):
         if required not in registration:
             fail(errors, f"h5u.DAI.Codex.Registration.pas: Registrierungselement fehlt: {required}")
     if tools.count("TDAICodexRegistration.UserProfileDirectory") < 2:
@@ -1283,9 +1313,10 @@ def check_lexical_balance(errors: list[str]) -> None:
 
 def deliverable_files() -> list[Path]:
     """Check the shipped source, excluding builds, personal chats and permission files."""
+    local_artifacts = {"__pycache__", "__history", "__recovery"}
     files = [p for folder in (SOURCE, ROOT / "Scripts", ROOT / "docs", ROOT / "SDK") for p in folder.rglob("*")
-             if p.is_file() and "__pycache__" not in p.parts and p.suffix.lower() != ".pyc"]
-    names = ("DAI.dpk", "DAI.dproj", "DAI.McpBridge.dpr", "Build.ps1", "Test-MCP.ps1", ".gitignore",
+             if p.is_file() and local_artifacts.isdisjoint(p.relative_to(ROOT).parts) and p.suffix.lower() != ".pyc"]
+    names = ("DAI.dpk", "DAI.dproj", "DAI.McpBridge.dpr", "DAI.McpBridge.dproj", "Build.ps1", "Test-MCP.ps1", ".gitignore",
              "README.md", "CHANGELOG.md", "FINAL_VERIFICATION.md", "PORT_RESERVATION.md", "GETIT_COMPARISON.txt", "OPENTOOLSAPI_CODE_INSIGHT.md")
     files.extend(ROOT / name for name in names if (ROOT / name).is_file())
     return files

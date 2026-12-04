@@ -8,6 +8,9 @@ type
     class var FActive: Boolean;
     class var FStartedPort: Integer;
   public
+    class var CapturedHTTPEnabled: Boolean;
+    class var SimulatedDisconnected, SimulatedHTTPPending: Boolean;
+    class var SimulatedError: string;
     class var CapturedPort: Integer;
     class var CapturedToken: string;
     class var StartCount: Integer;
@@ -17,9 +20,12 @@ type
     class procedure Reset; static;
     class function StartServer: Boolean; overload; static;
     class function StartServer(const APort: Integer; const AToken: string): Boolean; overload; static;
+    class function StartServer(const APort: Integer; const AToken: string; AHTTPEnabled: Boolean): Boolean; overload; static;
     class function StopServer: Boolean; static;
     class function ApplySettings: Boolean; static;
     class function ServerActive: Boolean; static;
+    class function ServerConnected: Boolean; static;
+    class function ServerHTTPRequested: Boolean; static;
     class function ServerPort: Integer; static;
     class function LastServerError: string; static;
     class function ValidateServerConfiguration(const APort: Integer; const AToken: string; out AError: string): Boolean; static;
@@ -39,13 +45,17 @@ end;
 
 class function TDAIRuntime.LastServerError: string;
 begin
-  Result := '';
+  Result := SimulatedError;
 end;
 
 class procedure TDAIRuntime.Reset;
 begin
   FActive := False;
+  SimulatedDisconnected := False;
+  SimulatedHTTPPending := False;
+  SimulatedError := '';
   FStartedPort := 0;
+  CapturedHTTPEnabled := False;
   CapturedPort := 0;
   CapturedToken := '';
   StartCount := 0;
@@ -59,8 +69,20 @@ begin
   Result := FActive;
 end;
 
+class function TDAIRuntime.ServerConnected: Boolean;
+begin
+  Result := FActive and not SimulatedDisconnected;
+end;
+
+class function TDAIRuntime.ServerHTTPRequested: Boolean;
+begin
+  Result := FActive and CapturedHTTPEnabled;
+end;
+
 class function TDAIRuntime.ServerPort: Integer;
 begin
+  if SimulatedDisconnected or SimulatedHTTPPending then
+    Exit(0);
   Result := FStartedPort;
 end;
 
@@ -72,15 +94,25 @@ begin
 end;
 
 class function TDAIRuntime.StartServer(const APort: Integer; const AToken: string): Boolean;
+begin
+  Result := StartServer(APort, AToken, TDAISettings.Instance.HTTPEnabled);
+end;
+
+class function TDAIRuntime.StartServer(const APort: Integer; const AToken: string; AHTTPEnabled: Boolean): Boolean;
 var
   LError: string;
 begin
-  if not ValidateServerConfiguration(APort, AToken, LError) then
-    raise EArgumentException.Create(LError);
+  if AHTTPEnabled then
+    if not ValidateServerConfiguration(APort, AToken, LError) then
+      raise EArgumentException.Create(LError);
   Inc(StartCount);
+  CapturedHTTPEnabled := AHTTPEnabled;
   CapturedPort := APort;
   CapturedToken := AToken;
-  FStartedPort := APort;
+  if AHTTPEnabled then
+    FStartedPort := APort
+  else
+    FStartedPort := 0;
   FActive := True;
   Result := True;
 end;

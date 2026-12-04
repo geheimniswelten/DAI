@@ -212,7 +212,7 @@ begin
         LJson.Free;
       end;
     finally
-      TFile.WriteAllText(LBridge, 'test fixture, never executed', TEncoding.UTF8);
+      CopyBridgeFixture(LBridge);
     end;
   finally
     LCandidate.Free;
@@ -288,7 +288,7 @@ begin
         LJson.Free;
       end;
     finally
-      TFile.WriteAllText(LBridge, 'test fixture, never executed', TEncoding.UTF8);
+      CopyBridgeFixture(LBridge);
     end;
   finally
     LCandidate.Free;

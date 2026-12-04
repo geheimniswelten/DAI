@@ -1,5 +1,25 @@
 # Änderungsprotokoll
 
+## 1.2.39
+
+- Die Bridge zeigt mit `--help` die Hilfe und mit `--version` die Version.
+- Die DAI-Optionen zeigen den IDE- und Brokerstatus neben den Clientregistrierungen.
+- Die Registrierungsprüfung akzeptiert kompatible STDIO-Bridges aus anderen Verzeichnissen und gültige Starthelfer für andere IDE-Profile im gemeinsamen Bereich.
+- Gleichwertige JSON-Einträge aus Delphi 11 und 13 gelten bei der Statusprüfung als aktuell. Beide erzeugen denselben Codex-Skill.
+
+- Der HTTP-Endpunkt ist standardmäßig ausgeschaltet und lässt sich je Verbindungsbereich aktivieren. STDIO und die Named-Pipe-Anbindung sind portunabhängig.
+
+- Die Bridge hostet HTTP unabhängig von Delphi und verbindet sich per Named Pipe mit den IDEs derselben Windows-Anmeldung. Codex und Claude Desktop verwenden STDIO.
+  Weitere Clients können HTTP mit Bearer-Token verwenden.
+- Der Broker speichert den letzten Werkzeugkatalog pro BDS-Pfad und Registry-Profil. `dai_instances_list`, `dai_target_tools` und das optionale Argument
+  `ide` ermöglichen die Auswahl mehrerer Delphi-Instanzen und die Katalogabfrage bei geschlossener IDE.
+
+## 1.2.38
+
+- `editor_context` bündelt die aktive IDE-Ansicht, die Cursorposition und optional die Dateiliste, Auswahl, Kontextzeilen oder vollständige umgebende und benachbarte Pascal-Codeblöcke aus dem aktuellen Editorpuffer.
+- Die Client-Registrierung wiederholt das Ersetzen einer kurzzeitig gesperrten Datei. Anhaltende Windows-Dateifehler nennen die betroffene Datei und Fehlernummer. Konflikte mit Codex-Markern und fremden Einträgen erhalten eine eigene Meldung.
+- `ui_window_inspect`, `ui_send_keys` und `ui_control_click` erfassen lokale Anwendungsfenster, senden Tastenkürzel an ein bestätigtes Fenster oder ausdrücklich global und reihen native Buttonklicks asynchron ein.
+
 ## 1.2.37
 
 - Die Optionen und der Tooltip des DAI-Buttons zeigen die DAI-Version. Im Kontextmenü ist „Server stoppen“ bei laufendem Server der Standardeintrag.

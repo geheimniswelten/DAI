@@ -12,16 +12,19 @@ if ([string]::IsNullOrWhiteSpace($BdsRoot)) {
 $projectRoot = Split-Path -Parent $PSScriptRoot
 $sourceDirectory = Join-Path $projectRoot 'Source'
 $sourcePath = Join-Path $sourceDirectory 'h5u.DAI.MCP.Tools.pas'
+$catalogPath = Join-Path $sourceDirectory 'h5u.DAI.MCP.Catalog.pas'
 $sourceText = [IO.File]::ReadAllText($sourcePath)
+$catalogText = [IO.File]::ReadAllText($catalogPath)
 $sourceHash = (Get-FileHash -LiteralPath $sourcePath -Algorithm SHA256).Hash
+$catalogHash = (Get-FileHash -LiteralPath $catalogPath -Algorithm SHA256).Hash
 $fixtureDirectory = Join-Path $PSScriptRoot 'PackageDispatchTests'
 $generatedDirectory = Join-Path $projectRoot 'Build\Tests-PackageDispatch-ProductionBranch'
 $utf8Bom = [Text.UTF8Encoding]::new($true)
 $crlf = "`r`n"
 $toolNames = @('package_install', 'package_uninstall', 'package_is_installed')
 
-function Extract-One([string]$pattern, [string]$description) {
-    $matchesFound = [regex]::Matches($sourceText, $pattern,
+function Extract-One([string]$pattern, [string]$description, [string]$content = $sourceText) {
+    $matchesFound = [regex]::Matches($content, $pattern,
         [Text.RegularExpressions.RegexOptions]::Singleline -bor [Text.RegularExpressions.RegexOptions]::Multiline)
     if ($matchesFound.Count -ne 1) {
         throw "Expected exactly one production $description; found $($matchesFound.Count)."
@@ -34,12 +37,13 @@ function Extract-One([string]$pattern, [string]$description) {
 # context inference is outside this test; the branch receives a captured request context.
 $helpers = @()
 foreach ($helperName in @('JsonObjectFromText', 'AddTool', 'StrictArgumentString', 'RequirePermission')) {
-    $helpers += Extract-One "(?<body>^(?:function|procedure) $helperName\(.*?^end;\r\n)" $helperName
+    $helperSource = if ($helperName -in @('JsonObjectFromText', 'AddTool')) { $catalogText } else { $sourceText }
+    $helpers += Extract-One "(?<body>^(?:function|procedure) $helperName\(.*?^end;\r\n)" $helperName $helperSource
 }
 $branchText = Extract-One "(?<body>^  if SameText\(AName, 'package_install'\) or SameText.*?^  end;\r\n)" 'package dispatch branch'
 $schemas = @()
 foreach ($toolName in $toolNames) {
-    $schemas += Extract-One "(?<body>^  AddTool\(\s*Result,\s*'$toolName',.*?\);\r\n)" "$toolName schema"
+    $schemas += Extract-One "(?<body>^  AddTool\(\s*Result,\s*'$toolName',.*?\);\r\n)" "$toolName schema" $catalogText
     if (-not $branchText.Contains("'$toolName'")) {
         throw "The actual extracted dispatch must expose $toolName."
     }
@@ -102,7 +106,7 @@ foreach ($region in @($helpers) + @($branchText) + @($schemas)) {
 }
 New-Item -ItemType Directory -Force -Path $generatedDirectory | Out-Null
 [IO.File]::WriteAllText((Join-Path $generatedDirectory 'DAI.PackageDispatch.ProductionBranch.pas'), $generatedText, $utf8Bom)
-[IO.File]::WriteAllText((Join-Path $generatedDirectory 'production-source.sha256'), "$sourceHash  $sourcePath$crlf", $utf8Bom)
+[IO.File]::WriteAllText((Join-Path $generatedDirectory 'production-source.sha256'), "$sourceHash  $sourcePath$crlf$catalogHash  $catalogPath$crlf", $utf8Bom)
 
 # The plan record also comes from production, preventing fixture/implementation drift.
 $targetPath = Join-Path $sourceDirectory 'h5u.DAI.OTA.Packages.pas'
@@ -156,6 +160,7 @@ foreach ($currentPlatform in $platforms) {
     finally { $testProcess.Dispose() }
 }
 if ((Get-FileHash -LiteralPath $sourcePath -Algorithm SHA256).Hash -ne $sourceHash -or
+        (Get-FileHash -LiteralPath $catalogPath -Algorithm SHA256).Hash -ne $catalogHash -or
     (Get-FileHash -LiteralPath $targetPath -Algorithm SHA256).Hash -ne $targetHash) {
     throw 'Production source changed during testing; rerun against the updated source.'
 }

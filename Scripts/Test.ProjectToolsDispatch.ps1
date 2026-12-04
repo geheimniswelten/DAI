@@ -10,26 +10,30 @@ if ([string]::IsNullOrWhiteSpace($BdsRoot)) { $BdsRoot = 'C:\Program Files (x86)
 $projectRoot = Split-Path -Parent $PSScriptRoot
 $source = Join-Path $projectRoot 'Source'
 $sourcePath = Join-Path $source 'h5u.DAI.MCP.Tools.pas'
+$catalogPath = Join-Path $source 'h5u.DAI.MCP.Catalog.pas'
 $sourceText = [IO.File]::ReadAllText($sourcePath)
+$catalogText = [IO.File]::ReadAllText($catalogPath)
 $sourceHash = (Get-FileHash -LiteralPath $sourcePath -Algorithm SHA256).Hash
+$catalogHash = (Get-FileHash -LiteralPath $catalogPath -Algorithm SHA256).Hash
 $generated = Join-Path $projectRoot 'Build\Tests-ProjectToolsDispatch-ProductionBranch'
 $fixture = Join-Path $PSScriptRoot 'ProjectToolsDispatchTests'
 $permissions = Join-Path $PSScriptRoot 'PermissionRoutingTests'
 $crlf = "`r`n"
-function Extract-One([string]$pattern, [string]$name) {
-    $matches = [regex]::Matches($sourceText, $pattern, [Text.RegularExpressions.RegexOptions]::Singleline -bor [Text.RegularExpressions.RegexOptions]::Multiline)
+function Extract-One([string]$pattern, [string]$name, [string]$content = $sourceText) {
+    $matches = [regex]::Matches($content, $pattern, [Text.RegularExpressions.RegexOptions]::Singleline -bor [Text.RegularExpressions.RegexOptions]::Multiline)
     if ($matches.Count -ne 1) { throw "Expected one production $name; found $($matches.Count)." }
     return $matches[0].Groups['body'].Value
 }
 $helpers = foreach ($name in @('JsonObjectFromText', 'AddTool', 'ArgumentString', 'StrictArgumentString', 'RequiredArgumentString',
     'ValidateToolArguments', 'RequirePermission', 'ContextForArguments')) {
-    Extract-One "(?<body>^(?:function|procedure) $name\(.*?^end;\r?\n)" $name
+    $helperSource = if ($name -in @('JsonObjectFromText', 'AddTool')) { $catalogText } else { $sourceText }
+    Extract-One "(?<body>^(?:function|procedure) $name\(.*?^end;\r?\n)" $name $helperSource
 }
 $needsProject = Extract-One '(?<body>^class function TDAIMCPTools.NeedsProjectContext\(.*?^end;\r?\n)' 'project context policy'
 $context = Extract-One '(?<body>^  if NeedsProjectContext\(AName, AArguments\) then.*?)(?=^  TDAILog.Access)' 'context setup'
 $branch = Extract-One "(?<body>^  if SameText\(AName, 'project_tools_list'\) or SameText\(AName, 'project_tool_call'\) then.*?^  end;\r?\n)" 'extension dispatch'
 $schemas = foreach ($name in @('project_tools_list', 'project_tool_call')) {
-    Extract-One "(?<body>^  AddTool\(\s*Result,\s*'$name',.*?\);\r?\n)" "$name schema"
+    Extract-One "(?<body>^  AddTool\(\s*Result,\s*'$name',.*?\);\r?\n)" "$name schema" $catalogText
 }
 $header = @'
 unit DAI.ProjectTools.DispatchBranch;
@@ -92,4 +96,5 @@ foreach ($currentPlatform in $platforms) {
     & (Join-Path $output 'Test.ProjectToolsDispatch.exe')
     if ($LASTEXITCODE -ne 0) { throw "ProjectToolsDispatch $currentPlatform failed." }
 }
-if ((Get-FileHash -LiteralPath $sourcePath -Algorithm SHA256).Hash -ne $sourceHash) { throw 'Production dispatch changed during tests; rerun.' }
+if ((Get-FileHash -LiteralPath $sourcePath -Algorithm SHA256).Hash -ne $sourceHash -or
+        (Get-FileHash -LiteralPath $catalogPath -Algorithm SHA256).Hash -ne $catalogHash) { throw 'Production dispatch changed during tests; rerun.' }

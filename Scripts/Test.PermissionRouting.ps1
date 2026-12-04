@@ -13,7 +13,10 @@ if ([string]::IsNullOrWhiteSpace($BdsRoot)) {
 $projectRoot = Split-Path -Parent $PSScriptRoot
 $sourceDirectory = Join-Path $projectRoot 'Source'
 $sourcePath = Join-Path $sourceDirectory 'h5u.DAI.MCP.Tools.pas'
+$catalogPath = Join-Path $sourceDirectory 'h5u.DAI.MCP.Catalog.pas'
 $sourceText = [IO.File]::ReadAllText($sourcePath)
+$sourceHash = (Get-FileHash -LiteralPath $sourcePath -Algorithm SHA256).Hash
+$catalogHash = (Get-FileHash -LiteralPath $catalogPath -Algorithm SHA256).Hash
 $fixtureDirectory = Join-Path $PSScriptRoot 'PermissionRoutingTests'
 $generatedDirectory = Join-Path $projectRoot 'Build\Tests-PermissionRouting-ProductionBranch'
 $utf8Bom = [Text.UTF8Encoding]::new($true)
@@ -29,14 +32,14 @@ function Extract-One([string]$pattern, [string]$description) {
 
 # Compile original source regions verbatim. Only permission storage and the
 # final file/project services are doubles. No IDE or real files are touched.
-$jsonObject = Extract-One '(?<body>function JsonObjectFromText\(.*?\r\nend;\r\n)(?=\r\nprocedure AddTool\()' 'JSON schema parser'
-$addTool = Extract-One '(?<body>procedure AddTool\(.*?\r\nend;\r\n)(?=\r\nfunction ArgumentString\()' 'AddTool'
 $validator = Extract-One '(?<body>procedure ValidateToolArguments\(.*?\r\nend;\r\n)(?=\r\nprocedure RequirePermission\()' 'argument validator'
 $dispatchContext = Extract-One '(?<body>  if NeedsProjectContext\(AName, AArguments\) then.*?)(?=  TDAILog.Access)' 'production context dispatch'
 $needsProject = Extract-One '(?<body>class function TDAIMCPTools.NeedsProjectContext\(.*?\r\nend;\r\n)(?=\r\nclass function TDAIMCPTools.CallTool)' 'project context policy'
 $resolver = Extract-One '(?<body>function ContextForArguments\(.*?\r\nend;\r\n)(?=\r\nfunction CursorFileContext\()' 'permission context resolver'
-$directorySchema = Extract-One '(?<body>function DirectoryFilesSchema\(.*?\r\nend;\r\n)(?=\r\nclass function TDAIMCPTools.ListTools)' 'directory schema'
-$catalog = Extract-One '(?<body>class function TDAIMCPTools.ListTools.*?\r\nend;\r\n)(?=\r\nend\.)' 'full tool catalog'
+$cursorContext = Extract-One '(?<body>function CursorFileContext\(.*?\r\nend;\r\n)(?=\r\nfunction EditorContextArguments\()' 'active file resolver'
+$editorOptions = Extract-One '(?<body>function EditorContextArguments\(.*?\r\nend;\r\n)(?=\r\nfunction EvaluationArguments\()' 'editor arguments'
+$strictInteger = Extract-One '(?<body>function StrictArgumentInteger\(.*?\r\nend;\r\n)(?=\r\nfunction ArgumentBoolean\()' 'StrictArgumentInteger'
+$editorBranch = Extract-One "(?<body>  if SameText\(AName, 'editor_context'\) then\r\n.*?)(?=  if SameText\(AName, 'projects_list'\) then)" 'editor context branch'
 $argumentString = Extract-One '(?<body>function ArgumentString\(.*?\r\nend;\r\n)(?=\r\nfunction StrictArgumentString\()' 'ArgumentString'
 $strictArgumentString = Extract-One '(?<body>function StrictArgumentString\(.*?\r\nend;\r\n)(?=\r\nfunction RequiredArgumentString\()' 'StrictArgumentString'
 $requiredArgumentString = Extract-One '(?<body>function RequiredArgumentString\(.*?\r\nend;\r\n)(?=\r\nfunction StrictArgumentStringArray\()' 'RequiredArgumentString'
@@ -52,10 +55,6 @@ $projectCreate = Extract-One "(?<body>  if SameText\(AName, 'project_create'\) t
 $projectOpen = Extract-One "(?<body>  if SameText\(AName, 'project_open'\) then\r\n.*?)(?=  if SameText\(AName, 'project_save'\) then)" 'project_open branch'
 $header = @'
 unit DAI.PermissionRouting.ProductionBranch;
-
-{$IF CompilerVersion >= 36.0}
-{$TEXTBLOCK CRLF JSON}
-{$IFEND}
 
 interface
 
@@ -73,7 +72,12 @@ function DispatchProjectMutation(const AName: string; const AArguments: TJSONObj
 implementation
 
 uses System.IOUtils, System.SysUtils, ToolsAPI, h5u.DAI.OTA.Files, h5u.DAI.OTA.Helpers, h5u.DAI.OTA.Projects, h5u.DAI.OTA.ProjectOpen,
-  h5u.DAI.Permissions.Manager, h5u.DAI.Settings;
+  h5u.DAI.MCP.Catalog, h5u.DAI.OTA.EditorContext, h5u.DAI.Permissions.Manager, h5u.DAI.Settings;
+
+class function TDAIMCPTools.ListTools: TJSONArray;
+begin
+  Result := TDAIMCPCatalog.ListTools;
+end;
 '@
 $wrapper = @'
 function ResolveValidatedArguments(const AName: string; const AArguments: TJSONObject; const AContext: TDAIRequestContext): TDAIRequestContext;
@@ -88,33 +92,36 @@ var
   LContext: TDAIRequestContext;
   LFileName: string;
   LUsedEditorBuffer: Boolean;
+  LEditorOptions: TDAIEditorContextOptions;
+  LEditorAccessCheck: TDAIEditorContextCheck;
+  LEditorReadCategory: TDAIPermissionCategory;
+  LEditorProjectKey: string;
   LRequestId: string;
 begin
   ValidateToolArguments(AName, AArguments);
 '@
 $wrapper += $crlf + $dispatchContext
 $footer = @'
-  raise EArgumentException.Create('This isolated fixture only exposes project_create, project_open and file_write.');
+  raise EArgumentException.Create('This isolated fixture only exposes editor_context, file_read, file_write, file_edit, project_create and project_open.');
 end;
 
 end.
 '@
-$generated = ($header -replace '\r?\n', $crlf) + $crlf + $crlf + $jsonObject + $crlf + $addTool + $crlf +
+$generated = ($header -replace '\r?\n', $crlf) + $crlf + $crlf +
     $argumentString + $crlf + $strictArgumentString + $crlf + $requiredArgumentString + $crlf + $strictArgumentBoolean + $crlf + $argumentBoolean + $crlf + $argumentInteger + $crlf + $validator + $crlf +
     $requirePermission + $crlf + $readPermission + $crlf + $resolver + $crlf + $needsProject + $crlf +
-    $directorySchema + $crlf + $catalog + $crlf +
+    $cursorContext + $crlf + $strictInteger + $crlf + $editorOptions + $crlf +
     'function NeedsProjectContext(const AName: string; const AArguments: TJSONObject): Boolean;' + $crlf +
     'begin Result := TDAIMCPTools.NeedsProjectContext(AName, AArguments); end;' + $crlf + ($wrapper -replace '\r?\n', $crlf) + $crlf +
-    $fileRead + $fileWrite + $fileEdit + $projectCreate + $projectOpen + ($footer -replace '\r?\n', $crlf) + $crlf
-foreach ($region in @($jsonObject, $addTool, $argumentString, $strictArgumentString, $requiredArgumentString, $strictArgumentBoolean, $argumentBoolean, $validator, $requirePermission, $resolver,
-        $directorySchema, $catalog, $readPermission, $argumentInteger, $fileRead, $fileWrite, $fileEdit, $projectCreate, $projectOpen)) {
+    $editorBranch + $fileRead + $fileWrite + $fileEdit + $projectCreate + $projectOpen + ($footer -replace '\r?\n', $crlf) + $crlf
+foreach ($region in @($argumentString, $strictArgumentString, $requiredArgumentString, $strictArgumentBoolean, $argumentBoolean, $validator, $requirePermission, $resolver,
+        $cursorContext, $strictInteger, $editorOptions, $editorBranch, $readPermission, $argumentInteger, $fileRead, $fileWrite, $fileEdit, $projectCreate, $projectOpen)) {
     if (-not $generated.Contains($region)) {
         throw 'Extracted production logic must remain byte-for-byte unchanged.'
     }
 }
 New-Item -ItemType Directory -Force -Path $generatedDirectory | Out-Null
 [IO.File]::WriteAllText((Join-Path $generatedDirectory 'DAI.PermissionRouting.ProductionBranch.pas'), $generated, $utf8Bom)
-$sourceHash = (Get-FileHash -LiteralPath $sourcePath -Algorithm SHA256).Hash
 $manifest = '<assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0"><trustInfo xmlns="urn:schemas-microsoft-com:asm.v3"><security><requestedPrivileges><requestedExecutionLevel level="asInvoker" uiAccess="false"/></requestedPrivileges></security></trustInfo></assembly>'
 [IO.File]::WriteAllText((Join-Path $generatedDirectory 'dai-test-as-invoker.manifest'), $manifest, [Text.Encoding]::ASCII)
 $resourceScript = Join-Path $generatedDirectory 'dai-test-as-invoker.rc'
@@ -147,6 +154,7 @@ foreach ($currentPlatform in $platforms) {
         throw "Permission routing test $currentPlatform failed: $LASTEXITCODE"
     }
 }
-if ((Get-FileHash -LiteralPath $sourcePath -Algorithm SHA256).Hash -ne $sourceHash) {
+if ((Get-FileHash -LiteralPath $sourcePath -Algorithm SHA256).Hash -ne $sourceHash -or
+        (Get-FileHash -LiteralPath $catalogPath -Algorithm SHA256).Hash -ne $catalogHash) {
     throw 'Production source changed during testing; rerun the production-branch tests.'
 }

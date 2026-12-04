@@ -205,8 +205,6 @@ foreach ($currentPlatform in $platforms) {
     $bridgeDcu = Join-Path $projectRoot "Build\$currentPlatform-$Configuration-BridgeDcu"
     $bridgeLibrary = Join-Path $BdsRoot "lib\$currentPlatform\release"
     New-Item -ItemType Directory -Path $bridgeOutput, $bridgeDcu -Force | Out-Null
-    # The bridge project's own pre-build event stops bridge processes only here,
-    # immediately before replacing their executable. Package builds do not stop them.
     $bridgeCommand = @(
         'call'
         "`"$rsvars`""

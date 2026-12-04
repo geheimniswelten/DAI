@@ -13,10 +13,14 @@ uses
   Winapi.Windows,
   h5u.DAI.Settings in 'RegistrationTests\h5u.DAI.Settings.pas',
   h5u.DAI.Consts in '..\Source\h5u.DAI.Consts.pas',
+  h5u.DAI.Bridge.Version in '..\Source\h5u.DAI.Bridge.Version.pas',
   h5u.DAI.Clients.SafeFiles in '..\Source\h5u.DAI.Clients.SafeFiles.pas',
   h5u.DAI.Clients.ConfigText in '..\Source\h5u.DAI.Clients.ConfigText.pas',
   h5u.DAI.Codex.Registration in '..\Source\h5u.DAI.Codex.Registration.pas',
   h5u.DAI.Clients.Registration in '..\Source\h5u.DAI.Clients.Registration.pas';
+
+resourcestring
+  SBridgeFixtureMarker = CDAIBridgeRegistrationMarker;
 
 var
   GCount: Integer;
@@ -27,6 +31,25 @@ begin
   if not ACondition then
     raise Exception.Create('FAILED: ' + AName);
   Inc(GCount);
+end;
+
+procedure CopyBridgeFixture(const AFileName: string);
+begin
+  Check(LoadResString(@SBridgeFixtureMarker) = CDAIBridgeRegistrationMarker, 'fixture embeds the current bridge marker');
+  ForceDirectories(TPath.GetDirectoryName(AFileName));
+  TFile.Copy(ParamStr(0), AFileName, True);
+end;
+
+function QuotedFixtureValue(const AValue: string): string;
+var
+  LValue: TJSONString;
+begin
+  LValue := TJSONString.Create(AValue);
+  try
+    Result := LValue.ToJSON;
+  finally
+    LValue.Free;
+  end;
 end;
 
 procedure SkillLoadedFileSafetyTests;
@@ -57,6 +80,8 @@ begin
   Check(Pos('DAI offline bedeutet nicht IDE beendet', LSkill) > 0, 'skill distinguishes DAI reachability and IDE lifetime');
   Check(Pos('unerreichbares DAI ist keine Schreibfreigabe', LSkill) > 0, 'skill prohibits offline fallback');
   Check(Pos('Benutzeränderungen weder ungefragt mitspeichern noch verwerfen', LSkill) > 0, 'skill protects existing user buffers');
+  Check(LSkill.Contains('`dai_instances_list`') and LSkill.Contains('`instance_id`') and
+    LSkill.Contains('`dai_target_tools`'), 'skill describes live routing and the offline tool catalog');
   Check(Pos('Ausweichweg bei unerreichbarem DAI', LSkill) = 0, 'skill removes the previous unsafe fallback advice');
 end;
 
@@ -82,7 +107,7 @@ var
   LValue: TJSONValue;
 begin
   for LLine in AText.Split([#10]) do
-    if LLine.Trim.StartsWith(APrefix) then
+    if LLine.Trim.StartsWith(APrefix + '["--launcher"') then
     begin
       LValue := TJSONObject.ParseJSONValue(Copy(LLine.Trim, Length(APrefix) + 1, MaxInt));
       try
@@ -96,12 +121,60 @@ begin
   Check(False, AName + ' arguments present');
 end;
 
-procedure CheckBridgeArguments(const AArguments: TJSONArray; const AURL, AName: string);
+procedure CheckCodexPrimary(const AConfig, AServerName, ARegistryKey: string);
+const
+  CArgumentPrefix = 'args = ';
+var
+  LStart, LEnd: Integer;
+  LPrimary, LLine: string;
+  LValue: TJSONValue;
+  LArgs: TJSONArray;
+begin
+  LStart := Pos('[mcp_servers.' + AServerName + ']' + sLineBreak, AConfig);
+  Check(LStart > 0, 'Codex primary TOML table present');
+  LPrimary := Copy(AConfig, LStart + 1, MaxInt);
+  LEnd := Pos(sLineBreak + '[', LPrimary);
+  Check(LEnd > 0, 'Codex launcher TOML table follows primary');
+  LPrimary := Copy(LPrimary, 1, LEnd - 1);
+  Check(LPrimary.Contains(sLineBreak + 'command = '), 'Codex primary starts the local bridge');
+  Check(not LPrimary.Contains('url = ') and not LPrimary.Contains('http_headers') and not LPrimary.Contains('DAI_MCP_TOKEN'),
+    'Codex STDIO primary has no network settings or credential');
+  for LLine in LPrimary.Split([#10]) do
+    if LLine.Trim.StartsWith(CArgumentPrefix) then
+    begin
+      LValue := TJSONObject.ParseJSONValue(Copy(LLine.Trim, Length(CArgumentPrefix) + 1, MaxInt));
+      try
+        Check(LValue is TJSONArray, 'Codex primary argument array parses');
+        LArgs := TJSONArray(LValue);
+        if ARegistryKey = '' then
+          Check(LArgs.Count = 1, 'shared Codex STDIO discovers IDEs')
+        else
+          Check(LArgs.Count = 5, 'scoped Codex STDIO selects executable and registry profile');
+        Check(LArgs.Items[0].Value = '--stdio', 'Codex primary uses native STDIO');
+        if ARegistryKey <> '' then
+          Check((LArgs.Items[1].Value = '--ide') and (LArgs.Items[2].Value = TDAICodexRegistration.HostIDEExecutable) and
+            (LArgs.Items[3].Value = '--registry-key') and (LArgs.Items[4].Value = ARegistryKey),
+            'Codex scope matches the broker registration');
+        Exit;
+      finally
+        LValue.Free;
+      end;
+    end;
+  Check(False, 'Codex primary argument array present');
+end;
+
+procedure CheckBridgeArguments(const AArguments: TJSONArray; const ARegistryKey, AName: string);
 begin
   Check(Assigned(AArguments), AName + ' argument array present');
-  Check(AArguments.Count = 2, AName + ' plain bridge accepts exactly two arguments');
-  Check(AArguments.Items[0].Value = '--url', AName + ' plain bridge URL option');
-  Check(AArguments.Items[1].Value = AURL, AName + ' plain bridge target');
+  if ARegistryKey = '' then
+    Check(AArguments.Count = 1, AName + ' shared STDIO auto-detects IDEs')
+  else
+    Check(AArguments.Count = 5, AName + ' scoped STDIO carries the IDE path and registry key');
+  Check(AArguments.Items[0].Value = '--stdio', AName + ' uses direct STDIO');
+  if ARegistryKey <> '' then
+    Check((AArguments.Items[1].Value = '--ide') and (AArguments.Items[2].Value = TDAICodexRegistration.HostIDEExecutable) and
+      (AArguments.Items[3].Value = '--registry-key') and (AArguments.Items[4].Value = ARegistryKey),
+      AName + ' scopes the bridge to the requested IDE profile');
 end;
 
 procedure ExpectConflict(const AText, AFormat: string; const AName: string);
@@ -318,7 +391,7 @@ begin
   LBridge := TPath.Combine(TPath.GetDirectoryName(ParamStr(0)), 'DAI.McpBridge.exe');
   if TFile.Exists(LBridge) then
   begin
-    if TFile.ReadAllText(LBridge, TEncoding.UTF8) <> 'test fixture, never executed' then
+    if THashSHA2.GetHashStringFromFile(LBridge) <> THashSHA2.GetHashStringFromFile(ParamStr(0)) then
       raise Exception.Create('The isolated test bridge fixture path is occupied by a foreign file.');
     TFile.Delete(LBridge);
   end;
@@ -343,8 +416,7 @@ begin
     LJson.Free;
   end;
   LBridge := TPath.Combine(TPath.GetDirectoryName(ParamStr(0)), 'DAI.McpBridge.exe');
-  // This file proves only presence detection; the native bridge is exercised separately by the bridge smoke test.
-  TFile.WriteAllText(LBridge, 'test fixture, never executed', TEncoding.UTF8);
+  CopyBridgeFixture(LBridge);
   LJson := TDAIClientRegistration.RegisterFiles('claude-desktop');
   try
     Check(ClientStatus(LJson) = 'configured', 'Desktop stdio bridge registered');
@@ -353,8 +425,8 @@ begin
     LJson.Free;
   end;
   LText := TFile.ReadAllText(TPath.Combine(GRoot, 'Claude\claude_desktop_config.json'), TEncoding.UTF8);
-  Check(Pos('DAI_MCP_TOKEN', LText) > 0, 'Desktop token passed through environment');
-  Check(Pos('--url', LText) > 0, 'Desktop bridge URL argument');
+  Check(Pos('DAI_MCP_TOKEN', LText) > 0, 'Desktop launcher token passed through environment');
+  Check(Pos('--stdio', LText) > 0, 'Desktop bridge STDIO argument');
   LJson := TDAIClientRegistration.UnregisterFiles('claude-desktop');
   try
     Check(ClientStatus(LJson) = 'removed', 'Desktop bridge registration removed');
@@ -500,8 +572,12 @@ begin
   begin
     LText := TDAIClientRegistration.ManualRegistrationInfo(LClient, CPort, CToken, False);
     LScopeName := DAIRegistrationServerName(False, TDAISettings.Instance.RegistryRoot);
-    Check(Pos('http://127.0.0.1:' + IntToStr(CPort) + '/mcp', LText) > 0, LClient + ' manual HTTP uses draft port');
-    Check(Pos('Authorization: Bearer ' + CToken, LText) > 0, LClient + ' manual bearer uses draft token');
+    if LClient <> 'claude-desktop' then
+      Check(Pos('http://127.0.0.1:' + IntToStr(CPort) + '/mcp', LText) > 0, LClient + ' manual endpoint uses draft port');
+    if (LClient = 'codex') or (LClient = 'claude-desktop') then
+      Check(Pos('Transport: STDIO', LText) > 0, LClient + ' identifies STDIO as primary transport')
+    else
+      Check(Pos('Authorization: Bearer ' + CToken, LText) > 0, LClient + ' manual bearer uses draft token');
     Check(Pos('Servername: ' + LScopeName + sLineBreak, LText) > 0, LClient + ' manual server uses draft scope');
     Check(Pos(LScopeName + '_start', LText) > 0, LClient + ' manual launcher uses draft scope');
     Check(Pos(TDAICodexRegistration.HostIDEExecutable, LText) > 0, LClient + ' manual launcher identifies host IDE');
@@ -510,9 +586,10 @@ begin
     LConfig := Copy(LText, LMarkerPosition + Length(CMarker), MaxInt);
     if LClient = 'codex' then
     begin
-      Check(Pos('[mcp_servers.' + LScopeName + ']', LConfig) > 0, 'manual Codex HTTP TOML section');
+      CheckCodexPrimary(LConfig, LScopeName, LowerCase(TPath.GetDirectoryName(TDAISettings.Instance.RegistryRoot)));
       Check(Pos('[mcp_servers.' + LScopeName + '_start]', LConfig) > 0, 'manual Codex launcher TOML section');
-      Check(Pos('http_headers = { Authorization = ', LConfig) > 0, 'manual Codex HTTP header native schema');
+      Check(Pos('"--url", "http://' + CDAIDefaultBindAddress + ':' + IntToStr(CPort) + CDAIMcpPath + '"', LConfig) > 0,
+        'manual Codex launcher retains the draft HTTP endpoint');
       Check(Pos('env = { DAI_MCP_TOKEN = ', LConfig) > 0, 'manual Codex launcher environment native schema');
       Check(Pos('\"quoted\"', LConfig) > 0, 'manual Codex TOML escapes token quotes');
       CheckTextLauncherVersion(LConfig, 'args = ', 'manual Codex launcher');
@@ -545,8 +622,9 @@ begin
       else
       begin
         Check(LJson.GetValue<string>('command') = TDAICodexRegistration.BridgeFileName, LClient + ' manual STDIO bridge path');
-        Check(LJson.GetValue<TJSONObject>('env').GetValue<string>('DAI_MCP_TOKEN') = CToken, LClient + ' manual STDIO token roundtrips');
-        CheckBridgeArguments(LJson.GetValue<TJSONArray>('args'), 'http://127.0.0.1:18475/mcp', LClient + ' manual bridge');
+        Check(not Assigned(LJson.GetValue('env')), LClient + ' manual STDIO needs no token');
+        CheckBridgeArguments(LJson.GetValue<TJSONArray>('args'), LowerCase(TPath.GetDirectoryName(TDAISettings.Instance.RegistryRoot)),
+          LClient + ' manual bridge');
       end;
     finally
       LJson.Free;
@@ -640,11 +718,14 @@ begin
     on E: EInvalidOperation do LProfileConflict := True;
   end;
   Check(LProfileConflict, 'missing explicit profile refused');
-  LExpectedArguments := TDAICodexRegistration.LauncherArguments;
-  Check((Length(LExpectedArguments) = 7) and (LExpectedArguments[0] = '--launcher') and
+  LExpectedArguments := TDAICodexRegistration.LauncherArguments(True);
+  Check((Length(LExpectedArguments) = 9) and (LExpectedArguments[0] = '--launcher') and
     (LExpectedArguments[3] = '--ide') and (LExpectedArguments[4] = string(LBuffer)) and
-    (LExpectedArguments[5] = '--dai-version') and (LExpectedArguments[6] = CDAIVersion),
-    'launcher exact host/version arguments');
+    (LExpectedArguments[5] = '--dai-version') and (LExpectedArguments[6] = CDAIVersion) and
+    (LExpectedArguments[7] = '--ide-registry') and
+    (LExpectedArguments[8] = LowerCase(TPath.GetDirectoryName(TDAISettings.Instance.RegistryRoot))),
+    'Codex launcher exact host, DAI version and registry key');
+  LExpectedArguments := TDAICodexRegistration.LauncherArguments;
   for LClient in ['claude-code','claude-desktop','gemini','hermes','lm-studio','openclaw'] do
   begin
     if LClient = 'claude-code' then LPath := TPath.Combine(GRoot, '.claude\.claude.json')
@@ -710,10 +791,39 @@ begin
       LValue := TJSONObject.ParseJSONValue(LEntry);
       try
         Check(LValue is TJSONObject, 'Desktop dai plain bridge JSON object');
-        CheckBridgeArguments(TJSONObject(LValue).GetValue<TJSONArray>('args'), 'http://127.0.0.1:7331/mcp', 'Desktop registered bridge');
+        Check(not Assigned(TJSONObject(LValue).GetValue('env')), 'Desktop registered STDIO needs no token');
+        CheckBridgeArguments(TJSONObject(LValue).GetValue<TJSONArray>('args'), '', 'Desktop registered bridge');
       finally
         LValue.Free;
       end;
+      LLauncher := TJSONObject.Create;
+      try
+        LLauncher.AddPair('command', TDAICodexRegistration.BridgeFileName);
+        LLauncher.AddPair('args', TJSONArray.Create('--url', 'http://127.0.0.1:7331/mcp'));
+        LLauncher.AddPair('env', TJSONObject.Create.AddPair('DAI_MCP_TOKEN', TDAISettings.Instance.Token));
+        LText := TDAIClientConfigText.Merge(LText, LFormat, LKeys, LLauncher.ToJSON, False);
+      finally
+        LLauncher.Free;
+      end;
+      Check(TDAIClientConfigText.ExtractEntry(LText, LFormat, LKeys, LEntry), 'Desktop legacy proxy fixture present');
+      TFile.WriteAllText(LPath, LText, TEncoding.UTF8);
+      LOwnership := TJSONObject.ParseJSONValue(TFile.ReadAllText(LPath + '.dai-registration.json', TEncoding.UTF8)) as TJSONObject;
+      try
+        LOwnership.RemovePair('entry_sha256').Free;
+        LOwnership.AddPair('entry_sha256', THashSHA2.GetHashString(LEntry));
+        TFile.WriteAllText(LPath + '.dai-registration.json', LOwnership.ToJSON, TEncoding.UTF8);
+      finally
+        LOwnership.Free;
+      end;
+      LJson := TDAIClientRegistration.RegisterFiles(LClient);
+      try
+        Check(ClientStatus(LJson) = 'configured', 'Desktop owned HTTP proxy upgrades to direct STDIO');
+      finally
+        LJson.Free;
+      end;
+      LText := TFile.ReadAllText(LPath, TEncoding.UTF8);
+      Check(TDAIClientConfigText.ExtractEntry(LText, LFormat, LKeys, LEntry) and (Pos('--stdio', LEntry) > 0),
+        'Desktop migrated primary actually uses STDIO');
     end
     else
       Check((Pos('7331', LEntry) > 0) and (Pos('Authorization', LEntry) > 0), LClient + ' dai remains HTTP');
@@ -887,14 +997,17 @@ begin
     TDAICodexRegistration.RegisterFiles;
     LPath := TDAICodexRegistration.CodexConfigFileName;
     LText := TFile.ReadAllText(LPath, TEncoding.UTF8);
-    Check((Pos('[mcp_servers.dai]', LText) > 0) and (Pos('[mcp_servers.dai_start]', LText) > 0),
-      'Codex managed block has HTTP and launcher');
+    CheckCodexPrimary(LText, 'dai', '');
+    Check(Pos('[mcp_servers.dai_start]', LText) > 0, 'Codex managed block contains launcher');
+    Check(Pos('"--url", "http://' + CDAIDefaultBindAddress + ':' + IntToStr(TDAISettings.Instance.Port) + CDAIMcpPath + '"',
+      LText) > 0, 'Codex launcher retains configured HTTP endpoint');
     Check((Pos('--launcher', LText) > 0) and (Pos('DAI_MCP_TOKEN', LText) > 0), 'Codex launcher command/environment');
     CheckTextLauncherVersion(LText, 'args = ', 'Codex registered launcher');
     LJson := TDAICodexRegistration.Status;
     try
       Check(LJson.GetValue<Boolean>('launcher_entry_registered') and not LJson.GetValue<Boolean>('needs_update'),
         'Codex launcher registration current');
+      Check(LJson.GetValue<string>('transport') = 'stdio', 'Codex status reports the native primary transport');
       Check(Pos(TDAISettings.Instance.Token, LJson.ToJSON) = 0, 'Codex launcher status redacted');
     finally
       LJson.Free;
@@ -907,7 +1020,7 @@ begin
       LJson.Free;
     end;
     TDAICodexRegistration.RegisterFiles;
-    Check(Pos('7457', TFile.ReadAllText(LPath, TEncoding.UTF8)) > 0, 'Codex last registration target wins');
+    Check(Pos('7457', TFile.ReadAllText(LPath, TEncoding.UTF8)) > 0, 'Codex launcher reflects the last registration');
     TDAICodexRegistration.UnregisterFiles;
     LText := TFile.ReadAllText(LPath, TEncoding.UTF8);
     Check((Pos('[mcp_servers.dai]', LText) = 0) and (Pos('[mcp_servers.dai_start]', LText) = 0), 'Codex removes both managed tables');
@@ -939,7 +1052,7 @@ begin
     finally
       LJson.Free;
     end;
-    TFile.WriteAllText(LBridge, 'test fixture, never executed', TEncoding.UTF8);
+    CopyBridgeFixture(LBridge);
   finally
     SetEnvironmentVariable('DAI_LM_STUDIO_CONFIG', PChar(LOldLmStudioPath));
     SetEnvironmentVariable('CODEX_HOME', PChar(LOldCodexHome));
@@ -963,6 +1076,130 @@ begin
   end;
   Check(LConflict, AName);
   Check(TFile.ReadAllText(LPath, TEncoding.UTF8) = AText, AName + ' contents retained');
+end;
+
+procedure EquivalentOwnedJSONStatusTests;
+var
+  LOldConfig, LPath, LText, LEntry, LHashName, LMetadata: string;
+  LOwnership, LStatus: TJSONObject;
+  LNames: TArray<string>;
+  LIndex: Integer;
+begin
+  LOldConfig := GetEnvironmentVariable('DAI_LM_STUDIO_CONFIG');
+  LPath := TPath.Combine(GRoot, 'cross-compiler-json\mcp.json');
+  ForceDirectories(TPath.GetDirectoryName(LPath));
+  SetEnvironmentVariable('DAI_LM_STUDIO_CONFIG', PChar(LPath));
+  try
+    LStatus := TDAIClientRegistration.RegisterFiles('lm-studio');
+    try
+      Check(ClientStatus(LStatus) = 'configured', 'create managed HTTP and launcher entries');
+    finally
+      LStatus.Free;
+    end;
+    LText := TFile.ReadAllText(LPath, TEncoding.UTF8);
+    LOwnership := TJSONObject.ParseJSONValue(TFile.ReadAllText(LPath + '.dai-registration.json', TEncoding.UTF8)) as TJSONObject;
+    try
+      for LIndex := 0 to 1 do
+      begin
+        if LIndex = 0 then
+        begin
+          LNames := ['mcpServers', 'dai'];
+          LHashName := 'entry_sha256';
+        end
+        else
+        begin
+          LNames := ['mcpServers', 'dai_start'];
+          LHashName := 'launcher_entry_sha256';
+        end;
+        Check(TDAIClientConfigText.ExtractEntry(LText, 'json', LNames, LEntry), 'managed entry is present');
+        if LEntry.Contains('http:\/\/') then
+          LEntry := StringReplace(LEntry, 'http:\/\/', 'http://', [rfReplaceAll])
+        else
+          LEntry := StringReplace(LEntry, 'http://', 'http:\/\/', [rfReplaceAll]);
+        LText := TDAIClientConfigText.Merge(LText, 'json', LNames, LEntry, False);
+        LOwnership.RemovePair(LHashName).Free;
+        LOwnership.AddPair(LHashName, THashSHA2.GetHashString(LEntry));
+      end;
+      LMetadata := LOwnership.ToJSON;
+    finally
+      LOwnership.Free;
+    end;
+    TFile.WriteAllText(LPath, LText, TEncoding.UTF8);
+    TFile.WriteAllText(LPath + '.dai-registration.json', LMetadata, TEncoding.UTF8);
+    LStatus := TDAIClientRegistration.Status('lm-studio');
+    try
+      Check(ClientStatus(LStatus) = 'registered', 'owned equivalent JSON from another Delphi version is current');
+      Check(TFile.ReadAllText(LPath, TEncoding.UTF8) = LText, 'status preserves managed config bytes');
+      Check(TFile.ReadAllText(LPath + '.dai-registration.json', TEncoding.UTF8) = LMetadata,
+        'status preserves the recorded ownership hashes');
+    finally
+      LStatus.Free;
+    end;
+  finally
+    SetEnvironmentVariable('DAI_LM_STUDIO_CONFIG', PChar(LOldConfig));
+  end;
+end;
+
+procedure AlternateBridgeRegistrationTests;
+var
+  LBridge, LOtherBridge, LOldCodexHome, LPath, LConfig, LAlternateConfig: string;
+  LStatus: TJSONObject;
+  LExpectedLauncher, LOtherLauncher: TArray<string>;
+
+  procedure CheckStatus(const AExpected: Boolean; const AName: string);
+  begin
+    LStatus := TDAICodexRegistration.Status;
+    try
+      Check(LStatus.GetValue<Boolean>('needs_update') = AExpected, AName);
+    finally
+      LStatus.Free;
+    end;
+  end;
+
+begin
+  LOldCodexHome := GetEnvironmentVariable('CODEX_HOME');
+  SetEnvironmentVariable('CODEX_HOME', PChar(TPath.Combine(GRoot, 'alternate-bridge-codex')));
+  try
+    TDAICodexRegistration.RegisterFiles;
+    LBridge := TDAICodexRegistration.BridgeFileName;
+    LOtherBridge := TPath.Combine(GRoot, 'another bridge\DAI.McpBridge.exe');
+    CopyBridgeFixture(LOtherBridge);
+    Check(DAIBridgeVersionMatches(LOtherBridge), 'alternate executable metadata is compatible');
+    LPath := TDAICodexRegistration.CodexConfigFileName;
+    LConfig := TFile.ReadAllText(LPath, TEncoding.UTF8);
+    LAlternateConfig := StringReplace(LConfig, 'command = ' + QuotedFixtureValue(LBridge),
+      'command = ' + QuotedFixtureValue(LOtherBridge), [rfReplaceAll]);
+    Check(LAlternateConfig <> LConfig, 'registered command paths actually differ from the adjacent bridge');
+    TFile.WriteAllText(LPath, LAlternateConfig, TEncoding.UTF8);
+    CheckStatus(False, 'compatible bridge in another directory is current');
+    LExpectedLauncher := TDAICodexRegistration.LauncherArguments(True);
+    LOtherLauncher := Copy(LExpectedLauncher);
+    LOtherLauncher[4] := TPath.Combine(GRoot, 'another bridge\bds.exe');
+    TFile.Copy(ParamStr(0), LOtherLauncher[4], True);
+    LOtherLauncher[8] := 'Software\Embarcadero\MCP\22.0';
+    LOtherLauncher := LOtherLauncher + ['--ide-profile', 'MCP'];
+    Check(TDAICodexRegistration.LauncherArgumentsMatch(LOtherLauncher, LExpectedLauncher, True),
+      'shared launcher can target another valid IDE profile');
+    Check(not TDAICodexRegistration.LauncherArgumentsMatch(LOtherLauncher, LExpectedLauncher, False),
+      'profile-specific launcher must keep its own target');
+    LOtherLauncher[2] := LOtherLauncher[2] + '/other';
+    Check(not TDAICodexRegistration.LauncherArgumentsMatch(LOtherLauncher, LExpectedLauncher, True),
+      'shared launcher must keep the configured endpoint');
+    TFile.Delete(LBridge);
+    try
+      CheckStatus(False, 'missing adjacent bridge does not invalidate the registered alternate');
+    finally
+      CopyBridgeFixture(LBridge);
+    end;
+    TFile.WriteAllText(LOtherBridge, CDAIVersion, TEncoding.UTF8);
+    CheckStatus(True, 'same version text without native STDIO metadata needs an update');
+    CopyBridgeFixture(LOtherBridge);
+    TFile.WriteAllText(LPath, StringReplace(LAlternateConfig, 'args = ["--stdio"]',
+      'args = ["--url"]', []), TEncoding.UTF8);
+    CheckStatus(True, 'alternate path does not hide a changed transport');
+  finally
+    SetEnvironmentVariable('CODEX_HOME', PChar(LOldCodexHome));
+  end;
 end;
 
 procedure WriteFixture(const AFileName, AText: string);
@@ -1251,8 +1488,15 @@ begin
     LText := TFile.ReadAllText(APath, TEncoding.UTF8);
     LEntries[LIndex] := ScopedFixtureEntry(LText, AFormat, AKeys, CNames[LIndex]);
     LLaunchers[LIndex] := ScopedFixtureEntry(LText, AFormat, AKeys, CNames[LIndex] + '_start');
-    Check((Pos(IntToStr(7700 + LIndex), LEntries[LIndex]) > 0) and
-      (Pos(TDAISettings.Instance.Token, LEntries[LIndex]) > 0), AClient + ' own HTTP or proxy endpoint/credential');
+    if AClient = 'claude-desktop' then
+    begin
+      Check((Pos('--stdio', LEntries[LIndex]) > 0) and (Pos('DAI_MCP_TOKEN', LEntries[LIndex]) = 0),
+        'Desktop direct STDIO scope needs no endpoint or credential');
+      Check((Pos('--registry-key', LEntries[LIndex]) > 0) = (LIndex <> 0), 'Desktop scopes independent registrations');
+    end
+    else
+      Check((Pos(IntToStr(7700 + LIndex), LEntries[LIndex]) > 0) and
+        (Pos(TDAISettings.Instance.Token, LEntries[LIndex]) > 0), AClient + ' own HTTP endpoint/credential');
     Check((Pos(IntToStr(7700 + LIndex), LLaunchers[LIndex]) > 0) and
       (Pos(TDAISettings.Instance.Token, LLaunchers[LIndex]) > 0), AClient + ' own launcher endpoint/credential');
     LOwnerships[LIndex] := TFile.ReadAllText(LSidecars[LIndex], TEncoding.UTF8);
@@ -1311,6 +1555,11 @@ begin
     Check(TFile.ReadAllText(LSidecars[LIndex], TEncoding.UTF8) = LOwnerships[LIndex], AClient + ' update retains other sidecar bytes');
   end;
   LEntry := ScopedFixtureEntry(LText, AFormat, AKeys, CNames[1]);
+  if AClient = 'claude-desktop' then
+  begin
+    Check(LEntry = LEntries[1], 'Desktop selected STDIO endpoint remains stable after HTTP port change');
+    LEntry := ScopedFixtureEntry(LText, AFormat, AKeys, CNames[1] + '_start');
+  end;
   Check(Pos('7801', LEntry) > 0, AClient + ' selected target updated');
   LJson := TDAIClientRegistration.UnregisterFiles(AClient);
   try
@@ -1753,6 +2002,8 @@ begin
     SafeFileTests;
     RegistrationTests;
     LauncherRegistrationTests;
+    AlternateBridgeRegistrationTests;
+    EquivalentOwnedJSONStatusTests;
     ManualRegistrationInfoTests;
     ManualLocalizationTests;
     RegistrationScopeNameTests;

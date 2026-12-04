@@ -31,10 +31,30 @@ function Get-DAITokenFromCodexConfig {
 }
 
 if ([string]::IsNullOrWhiteSpace($Token)) {
+    $Token = $env:DAI_MCP_TOKEN
+}
+if ([string]::IsNullOrWhiteSpace($Token)) {
+    $key = [Microsoft.Win32.RegistryKey]::OpenBaseKey('CurrentUser', 'Registry64')
+    try {
+        $shared = $key.OpenSubKey('Software\DelphiAI\DAI\Connection')
+        if ($null -ne $shared) {
+            try {
+                if ($shared.GetValue('Port') -eq $Port) {
+                    $Token = $shared.GetValue('Token')
+                }
+            } finally {
+                $shared.Dispose()
+            }
+        }
+    } finally {
+        $key.Dispose()
+    }
+}
+if ([string]::IsNullOrWhiteSpace($Token)) {
     $Token = Get-DAITokenFromCodexConfig
 }
 if ([string]::IsNullOrWhiteSpace($Token)) {
-    throw 'Kein Bearer-Token angegeben und kein verwalteter DAI-Block in ~/.codex/config.toml gefunden.'
+    throw 'Kein Bearer-Token für diesen Port gefunden. -Token oder DAI_MCP_TOKEN angeben.'
 }
 
 $uri = "http://127.0.0.1:$Port/mcp"
@@ -63,7 +83,7 @@ function Invoke-DAIMcp {
         if (-not $Payload.params.ContainsKey('_meta')) { $Payload.params._meta = @{} }
         $Payload.params._meta['io.modelcontextprotocol/protocolVersion'] = '2026-07-28'
         $Payload.params._meta['io.modelcontextprotocol/clientCapabilities'] = @{}
-        $Payload.params._meta['io.modelcontextprotocol/clientInfo'] = @{ name = 'DAI-Test'; version = '1.2.37' }
+        $Payload.params._meta['io.modelcontextprotocol/clientInfo'] = @{ name = 'DAI-Test'; version = '1.2.39' }
     } else {
         $requestHeaders['MCP-Protocol-Version'] = '2025-06-18'
     }
@@ -93,7 +113,7 @@ if ($Mode -eq 'Legacy') {
         capabilities    = @{}
         clientInfo      = @{
             name    = 'DAI-Test'
-        version = '1.2.37'
+        version = '1.2.39'
         }
     }
 }

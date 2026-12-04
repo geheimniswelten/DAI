@@ -33,10 +33,16 @@ uses
   System.Generics.Collections,
   System.IOUtils,
   System.SysUtils,
-  Winapi.TlHelp32;
+  Winapi.TlHelp32,
+  h5u.DAI.Broker.Pipe;
 
 const
   CQueryLimitedInformation = $1000;
+  CMaxLinkHops = 16;
+  CMaxReparseDataSize = 16 * 1024;
+  COpenReparsePoint = $00200000; // FILE_FLAG_OPEN_REPARSE_POINT
+  CMountPointTag = $A0000003;
+  CSymbolicLinkTag = $A000000C;
 
 type
   TQueryProcessImage = function(AProcess: THandle; AFlags: DWORD; AFileName: PWideChar; var ASize: DWORD): BOOL; stdcall;
@@ -48,39 +54,6 @@ type
     Count: Integer;
   end;
   PMainWindowSearch = ^TMainWindowSearch;
-
-function TokenUserBytes(const AProcess: THandle; out ABytes: TBytes): Boolean;
-var
-  LSize: DWORD;
-  LToken: THandle;
-begin
-  Result := False;
-  if not OpenProcessToken(AProcess, TOKEN_QUERY, LToken) then
-    Exit;
-  try
-    LSize := 0;
-    GetTokenInformation(LToken, TokenUser, nil, 0, LSize);
-    if LSize = 0 then
-      Exit;
-    SetLength(ABytes, LSize);
-    Result := GetTokenInformation(LToken, TokenUser, @ABytes[0], LSize, LSize);
-  finally
-    CloseHandle(LToken);
-  end;
-end;
-
-function SameUserAndSession(const AHandle: THandle; const AProcessId: Cardinal): Boolean;
-var
-  LCurrentSession, LTargetSession: DWORD;
-  LCurrentUser, LTargetUser: TBytes;
-begin
-  Result := ProcessIdToSessionId(GetCurrentProcessId, LCurrentSession) and ProcessIdToSessionId(AProcessId, LTargetSession);
-  if not Result or (LCurrentSession <> LTargetSession) then
-    Exit(False);
-  if not TokenUserBytes(GetCurrentProcess, LCurrentUser) or not TokenUserBytes(AHandle, LTargetUser) then
-    Exit(False);
-  Result := EqualSid(PTokenUser(@LCurrentUser[0])^.User.Sid, PTokenUser(@LTargetUser[0])^.User.Sid);
-end;
 
 function ProcessArchitecture(const AHandle: THandle): string;
 var
@@ -123,7 +96,9 @@ begin
   AProcess := Default(TDAIIDEProcess);
   AProcess.ProcessId := AProcessId;
   Result := False;
-  if (AHandle = 0) or not SameUserAndSession(AHandle, AProcessId) then
+  if AHandle = 0 then
+    Exit;
+  if not DAIProcessSharesBrokerLogon(AProcessId) then
     Exit;
   if WaitForSingleObject(AHandle, 0) <> WAIT_TIMEOUT then
     Exit;
@@ -176,6 +151,8 @@ begin
             Continue;
           if LCurrentSession <> LTargetSession then
             Continue;
+          if not DAIProcessSharesBrokerLogon(LEntry.th32ProcessID) then
+            Continue;
           LHandle := OpenProcess(CQueryLimitedInformation or SYNCHRONIZE, False, LEntry.th32ProcessID);
           if LHandle = 0 then
           begin
@@ -209,9 +186,140 @@ begin
   end;
 end;
 
-class function TDAILauncherProcesses.SameExecutable(const ALeft, ARight: string): Boolean;
+function FullComparisonPath(const APath: string): string;
+var
+  LPath: string;
 begin
-  Result := (ALeft <> '') and (ARight <> '') and SameText(TPath.GetFullPath(ALeft), TPath.GetFullPath(ARight));
+  Result := '';
+  if (APath = '') or (Pos(#0, APath) > 0) then
+    Exit;
+  LPath := StringReplace(APath, '/', '\', [rfReplaceAll]);
+  if LPath.StartsWith('\\?\UNC\', True) then
+    LPath := '\\' + Copy(LPath, 9, MaxInt)
+  else if LPath.StartsWith('\\?\') then
+    Delete(LPath, 1, 4);
+  if LPath.StartsWith('\\.\') or (Pos('*', LPath) > 0) or (Pos('?', LPath) > 0) then
+    Exit;
+  if not (LPath.StartsWith('\\') or ((Length(LPath) >= 3) and (Copy(LPath, 2, 2) = ':\'))) then
+    Exit;
+  try
+    Result := TPath.GetFullPath(LPath);
+  except
+    on E: EArgumentException do
+      Result := '';
+  end;
+end;
+
+function FixedDrivePath(const APath: string): Boolean;
+begin
+  if (Length(APath) < 3) or (Copy(APath, 2, 2) <> ':\') then
+    Exit(False);
+  Result := GetDriveType(PChar(Copy(APath, 1, 3))) = DRIVE_FIXED;
+end;
+
+function ReadLocalLink(const APath: string; out ATarget: string): Boolean;
+var
+  LData: array[0..CMaxReparseDataSize - 1] of Byte;
+  LFile: THandle;
+  LDataSize, LTag, LBase, LOffset, LLength: DWORD;
+  LRelative: Boolean;
+begin
+  Result := False;
+  LFile := CreateFile(PChar('\\?\' + APath), FILE_READ_ATTRIBUTES, FILE_SHARE_READ or FILE_SHARE_WRITE or FILE_SHARE_DELETE,
+    nil, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS or COpenReparsePoint, 0);
+  if LFile = INVALID_HANDLE_VALUE then
+    Exit;
+  try
+    if not DeviceIoControl(LFile, FSCTL_GET_REPARSE_POINT, nil, 0, @LData[0], SizeOf(LData), LDataSize, nil) then
+      Exit;
+    if LDataSize < 16 then
+      Exit;
+    LTag := PDWORD(@LData[0])^;
+    LRelative := False;
+    LBase := 16;
+    if LTag = CSymbolicLinkTag then
+    begin
+      LBase := 20;
+      if LDataSize < LBase then
+        Exit;
+      LRelative := (PDWORD(@LData[16])^ and 1) <> 0;
+    end
+    else if LTag <> CMountPointTag then
+      Exit;
+    LOffset := PWord(@LData[8])^;
+    LLength := PWord(@LData[10])^;
+    if (LLength = 0) or Odd(LOffset) or Odd(LLength) or (LBase + LOffset + LLength > LDataSize) then
+      Exit;
+    SetString(ATarget, PChar(@LData[LBase + LOffset]), LLength div SizeOf(Char));
+    if LRelative then
+      ATarget := IncludeTrailingPathDelimiter(ExtractFileDir(APath)) + ATarget
+    else if ATarget.StartsWith('\??\') then
+      Delete(ATarget, 1, 4);
+    ATarget := FullComparisonPath(ATarget);
+    Result := FixedDrivePath(ATarget);
+  finally
+    CloseHandle(LFile);
+  end;
+end;
+
+function LocalExecutablePath(const APath: string): string;
+var
+  LCandidate, LDirectory, LPath, LTarget: string;
+  LParts: TArray<string>;
+  LData: TWin32FindData;
+  LFind: THandle;
+  LHop, LIndex, LRemaining: Integer;
+  LFollowedLink: Boolean;
+begin
+  Result := '';
+  LPath := APath;
+  for LHop := 0 to CMaxLinkHops do
+  begin
+    if not FixedDrivePath(LPath) then
+      Exit;
+    LParts := Copy(LPath, 4, MaxInt).Split(['\']);
+    LDirectory := Copy(LPath, 1, 2);
+    LFollowedLink := False;
+    for LIndex := Low(LParts) to High(LParts) do
+    begin
+      // Query one entry at a time so a directory link cannot send a lookup to an SMB share.
+      LCandidate := LDirectory + '\' + LParts[LIndex];
+      LFind := FindFirstFile(PChar('\\?\' + LCandidate), LData);
+      if LFind = INVALID_HANDLE_VALUE then
+        Exit;
+      Winapi.Windows.FindClose(LFind);
+      if (LData.dwFileAttributes and FILE_ATTRIBUTE_REPARSE_POINT) <> 0 then
+      begin
+        if not ReadLocalLink(LCandidate, LTarget) then
+          Exit;
+        LPath := ExcludeTrailingPathDelimiter(LTarget);
+        for LRemaining := LIndex + 1 to High(LParts) do
+          LPath := LPath + '\' + LParts[LRemaining];
+        LFollowedLink := True;
+        Break;
+      end;
+      LDirectory := LDirectory + '\' + string(LData.cFileName);
+    end;
+    if not LFollowedLink then
+      Exit(LDirectory);
+  end;
+end;
+
+class function TDAILauncherProcesses.SameExecutable(const ALeft, ARight: string): Boolean;
+var
+  LLeft, LRight: string;
+begin
+  LLeft := FullComparisonPath(ALeft);
+  LRight := FullComparisonPath(ARight);
+  if (LLeft = '') or (LRight = '') then
+    Exit(False);
+  if SameText(LLeft, LRight) then
+    Exit(True);
+  LLeft := LocalExecutablePath(LLeft);
+  if LLeft = '' then
+    Exit(False);
+  LRight := LocalExecutablePath(LRight);
+  Result := (LRight <> '') and SameText(LLeft, LRight);
 end;
 
 class function TDAILauncherProcesses.OpenVerified(const AProcess: TDAIIDEProcess; const ATerminate: Boolean): THandle;

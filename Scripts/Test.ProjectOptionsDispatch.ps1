@@ -14,8 +14,11 @@ if ([string]::IsNullOrWhiteSpace($BdsRoot)) {
 $projectRoot = Split-Path -Parent $PSScriptRoot
 $sourceDirectory = Join-Path $projectRoot 'Source'
 $sourcePath = Join-Path $sourceDirectory 'h5u.DAI.MCP.Tools.pas'
+$catalogPath = Join-Path $sourceDirectory 'h5u.DAI.MCP.Catalog.pas'
 $sourceText = [IO.File]::ReadAllText($sourcePath)
+$catalogText = [IO.File]::ReadAllText($catalogPath)
 $sourceHash = (Get-FileHash -LiteralPath $sourcePath -Algorithm SHA256).Hash
+$catalogHash = (Get-FileHash -LiteralPath $catalogPath -Algorithm SHA256).Hash
 $fixtureDirectory = Join-Path $PSScriptRoot 'ProjectOptionsDispatchTests'
 $generatedDirectory = Join-Path $projectRoot 'Build\Tests-ProjectOptionsDispatch-ProductionBranch'
 $utf8Bom = [Text.UTF8Encoding]::new($true)
@@ -23,8 +26,8 @@ $crlf = "`r`n"
 $toolNames = @('project_activate', 'project_options_configurations', 'project_options_read', 'project_option_set', 'project_option_remove',
     'project_resources_list', 'project_resource_add', 'project_resource_update', 'project_resource_remove')
 
-function Extract-One([string]$pattern, [string]$description) {
-    $matchesFound = [regex]::Matches($sourceText, $pattern,
+function Extract-One([string]$pattern, [string]$description, [string]$content = $sourceText) {
+    $matchesFound = [regex]::Matches($content, $pattern,
         [Text.RegularExpressions.RegexOptions]::Singleline -bor [Text.RegularExpressions.RegexOptions]::Multiline)
     if ($matchesFound.Count -ne 1) {
         throw "Expected exactly one production $description; found $($matchesFound.Count)."
@@ -38,7 +41,8 @@ function Extract-One([string]$pattern, [string]$description) {
 $helpers = @()
 foreach ($helperName in @('JsonObjectFromText', 'AddTool', 'StrictArgumentString', 'RequiredArgumentString',
         'StrictArgumentStringArray', 'StrictArgumentInteger', 'RequirePermission')) {
-    $helpers += Extract-One "(?<body>^(?:function|procedure) $helperName\(.*?^end;\r\n)" $helperName
+    $helperSource = if ($helperName -in @('JsonObjectFromText', 'AddTool')) { $catalogText } else { $sourceText }
+    $helpers += Extract-One "(?<body>^(?:function|procedure) $helperName\(.*?^end;\r\n)" $helperName $helperSource
 }
 $branches = @()
 $schemas = @()
@@ -46,7 +50,7 @@ $branches += Extract-One "(?<body>^  if SameText\(AName, 'project_activate'\) th
 $branches += Extract-One "(?<body>^  if SameText\(AName, 'project_options_configurations'\).*?^  end;\r\n)" 'shared project-options branch'
 $branches += Extract-One "(?<body>^  if SameText\(AName, 'project_resources_list'\).*?^  end;\r\n)" 'shared project-resources branch'
 foreach ($toolName in $toolNames) {
-    $schemas += Extract-One "(?<body>^  AddTool\(\s*Result,\s*'$toolName',.*?\);\r\n)" "$toolName schema"
+    $schemas += Extract-One "(?<body>^  AddTool\(\s*Result,\s*'$toolName',.*?\);\r\n)" "$toolName schema" $catalogText
 }
 $branchText = $branches -join $crlf
 foreach ($toolName in $toolNames) {
@@ -131,7 +135,7 @@ foreach ($region in @($helpers) + @($branches) + @($schemas)) {
 }
 New-Item -ItemType Directory -Force -Path $generatedDirectory | Out-Null
 [IO.File]::WriteAllText((Join-Path $generatedDirectory 'DAI.ProjectOptionsDispatch.ProductionBranch.pas'), $generatedText, $utf8Bom)
-[IO.File]::WriteAllText((Join-Path $generatedDirectory 'production-source.sha256'), "$sourceHash  $sourcePath$crlf", $utf8Bom)
+[IO.File]::WriteAllText((Join-Path $generatedDirectory 'production-source.sha256'), "$sourceHash  $sourcePath$crlf$catalogHash  $catalogPath$crlf", $utf8Bom)
 
 # Explicit asInvoker avoids Windows interpreting the executable's "Dispatch"
 # substring as an installer name. Resource input uses BRCC32-compatible ASCII.
@@ -198,6 +202,7 @@ foreach ($currentPlatform in $platforms) {
         $testProcess.Dispose()
     }
 }
-if ((Get-FileHash -LiteralPath $sourcePath -Algorithm SHA256).Hash -ne $sourceHash) {
+if ((Get-FileHash -LiteralPath $sourcePath -Algorithm SHA256).Hash -ne $sourceHash -or
+        (Get-FileHash -LiteralPath $catalogPath -Algorithm SHA256).Hash -ne $catalogHash) {
     throw 'Production source changed while the extracted-branch test was running; rerun against the new source.'
 }

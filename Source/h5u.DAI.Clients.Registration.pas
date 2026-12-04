@@ -28,11 +28,13 @@ implementation
 
 uses
   System.Classes,
+  System.Generics.Collections,
   System.Hash,
   System.IOUtils,
   System.RegularExpressions,
   System.SysUtils,
   System.SyncObjs,
+  h5u.DAI.Bridge.Version,
   h5u.DAI.Clients.ConfigText,
   h5u.DAI.Clients.SafeFiles,
   h5u.DAI.Codex.Registration,
@@ -202,6 +204,7 @@ begin
           Result.FileName := TDAICodexRegistration.CodexConfigFileName;
           Result.MarkerDirectory := TPath.GetDirectoryName(Result.FileName);
           Result.Format := 'toml';
+          Result.Transport := 'stdio';
           Result.Documentation := 'https://developers.openai.com/codex/mcp/';
           Result.Note := DAIText(
                   'Codex CLI, App und IDE-Erweiterung teilen die Benutzerkonfiguration; Client nach Änderungen neu starten.',
@@ -228,13 +231,13 @@ begin
         begin
           Result.FileName := EnvFile('DAI_CLAUDE_DESKTOP_CONFIG', TPath.Combine(LAppData, 'Claude\claude_desktop_config.json'));
           Result.MarkerDirectory := TPath.GetDirectoryName(Result.FileName);
-          Result.Transport := 'stdio-http-bridge';
+          Result.Transport := 'stdio';
           Result.Documentation := 'https://support.claude.com/en/articles/10949351-getting-started-with-local-mcp-servers-on-claude-desktop';
           Result.Note := DAIText(
-                  'Die native Delphi-Bridge verbindet stdio mit dem lokalen HTTP-Server; Claude Desktop vollständig neu starten.',
-                  'The native Delphi bridge connects stdio to the local HTTP server; fully restart Claude Desktop.',
-                  'La passerelle Delphi native relie stdio au serveur HTTP local ; redémarrer complètement Claude Desktop.',
-                  'ネイティブ Delphi ブリッジが stdio をローカル HTTP サーバーに接続します。Claude Desktop を完全に再起動してください。');
+                  'Die native Delphi-Bridge erkennt verbundene IDEs über den lokalen Broker. Claude Desktop vollständig neu starten.',
+                  'The native Delphi bridge discovers connected IDEs through the local broker. Fully restart Claude Desktop.',
+                  'La passerelle Delphi native détecte les EDI connectés via le broker local. Redémarrer complètement Claude Desktop.',
+                  'ネイティブ Delphi ブリッジはローカルブローカーを介して接続中の IDE を検出します。Claude Desktop を完全に再起動してください。');
         end;
       3:
         begin
@@ -380,11 +383,23 @@ begin
       raise EDAIClientConfigConflict.Create('Steuerzeichen im Bearer-Token werden nicht registriert.');
 end;
 
-function BuildEntry(const AClient: TClientDefinition; const APort: Integer; const AToken: string): string; overload;
+function BrokerArguments(const AClient: TClientDefinition): TJSONArray;
+begin
+  Result := TJSONArray.Create;
+  Result.Add('--stdio');
+  if AClient.RegistryRoot <> '' then
+  begin
+    Result.Add('--ide');
+    Result.Add(TDAICodexRegistration.HostIDEExecutable);
+    Result.Add('--registry-key');
+    Result.Add(LowerCase(TPath.GetDirectoryName(AClient.RegistryRoot)));
+  end;
+end;
+
+function BuildEntry(const AClient: TClientDefinition; const APort: Integer; const AToken, ACommand: string): string;
 var
   LEntry: TJSONObject;
   LHeaders: TJSONObject;
-  LEnvironment: TJSONObject;
 begin
   ValidateConnection(APort, AToken);
   if AClient.Format = 'yaml' then
@@ -410,11 +425,8 @@ begin
   try
     if AClient.Id = 'claude-desktop' then
     begin
-      LEntry.AddPair('command', BridgeFileName);
-      LEntry.AddPair('args', TJSONArray.Create('--url', Endpoint(APort)));
-      LEnvironment := TJSONObject.Create;
-      LEnvironment.AddPair('DAI_MCP_TOKEN', AToken);
-      LEntry.AddPair('env', LEnvironment);
+      LEntry.AddPair('command', ACommand);
+      LEntry.AddPair('args', BrokerArguments(AClient));
     end
     else
     begin
@@ -442,16 +454,11 @@ begin
   end;
 end;
 
-function BuildEntry(const AClient: TClientDefinition): string; overload;
-begin
-  Result := BuildEntry(AClient, TDAISettings.Instance.Port, TDAISettings.Instance.Token);
-end;
-
-function LauncherArguments(const APort: Integer): TArray<string>;
+function LauncherArguments(const APort: Integer; const ABrokerRegistry: Boolean = False): TArray<string>;
 var
   LIndex: Integer;
 begin
-  Result := TDAICodexRegistration.LauncherArguments;
+  Result := TDAICodexRegistration.LauncherArguments(ABrokerRegistry);
   for LIndex := 0 to High(Result) - 1 do
     if Result[LIndex] = '--url' then
     begin
@@ -461,7 +468,7 @@ begin
   raise EDAIClientConfigConflict.Create('Der Starthelfer enthält keine HTTP-Verbindungsadresse.');
 end;
 
-function BuildLauncherEntry(const AClient: TClientDefinition; const APort: Integer; const AToken: string): string; overload;
+function BuildLauncherEntry(const AClient: TClientDefinition; const AToken, ACommand: string; const AArgs: TArray<string>): string;
 var
   LEntry: TJSONObject;
   LArguments: TJSONArray;
@@ -472,19 +479,19 @@ begin
   try
     LArguments := TJSONArray.Create;
     LEntry.AddPair('args', LArguments);
-    for LArgument in LauncherArguments(APort) do
+    for LArgument in AArgs do
       LArguments.Add(LArgument);
     LEnvironment := TJSONObject.Create;
     LEnvironment.AddPair('DAI_MCP_TOKEN', AToken);
     LEntry.AddPair('env', LEnvironment);
     if AClient.Format = 'yaml' then
       Exit(AClient.LauncherServerName + ':' + sLineBreak +
-        '  command: ' + JsonString(BridgeFileName) + sLineBreak +
+        '  command: ' + JsonString(ACommand) + sLineBreak +
         '  args: ' + LArguments.ToJSON + sLineBreak +
         '  env:' + sLineBreak +
         '    DAI_MCP_TOKEN: ' + JsonString(AToken) + sLineBreak +
         '  timeout: 180');
-    LEntry.AddPair('command', BridgeFileName);
+    LEntry.AddPair('command', ACommand);
     if AClient.Id = 'claude-code' then
       LEntry.AddPair('type', 'stdio');
     if AClient.Id = 'openclaw' then
@@ -501,9 +508,60 @@ begin
   end;
 end;
 
-function BuildLauncherEntry(const AClient: TClientDefinition): string; overload;
+function ExtractOwnedStdio(const AFormat, AEntry: string; out ACommand: string; out AArguments: TArray<string>): Boolean;
+var
+  LEntry, LCommand, LArguments, LArgument: TJSONValue;
+  LMatch: TMatch;
+  LIndex: Integer;
 begin
-  Result := BuildLauncherEntry(AClient, TDAISettings.Instance.Port, TDAISettings.Instance.Token);
+  Result := False;
+  ACommand := '';
+  AArguments := nil;
+  LEntry := nil;
+  LCommand := nil;
+  LArguments := nil;
+  try
+    if AFormat = 'yaml' then
+    begin
+      // Only DAI's owned entries are inspected. DAI writes JSON values in these YAML fields.
+      LMatch := TRegEx.Match(AEntry, '(?m)^ +command: ("(?:[^"\\\r\n]|\\.)*")\r?$');
+      if not LMatch.Success then
+        Exit;
+      LCommand := TJSONObject.ParseJSONValue(LMatch.Groups[1].Value);
+      LMatch := TRegEx.Match(AEntry, '(?m)^ +args: (\[[^\r\n]*\])\r?$');
+      if not LMatch.Success then
+        Exit;
+      LArguments := TJSONObject.ParseJSONValue(LMatch.Groups[1].Value);
+    end
+    else
+    begin
+      LEntry := TJSONObject.ParseJSONValue(AEntry);
+      if not (LEntry is TJSONObject) then
+        Exit;
+      LCommand := TJSONObject(LEntry).GetValue('command');
+      LArguments := TJSONObject(LEntry).GetValue('args');
+    end;
+    if not (LCommand is TJSONString) or (LCommand is TJSONNumber) or not (LArguments is TJSONArray) then
+      Exit;
+    SetLength(AArguments, TJSONArray(LArguments).Count);
+    for LIndex := 0 to High(AArguments) do
+    begin
+      LArgument := TJSONArray(LArguments).Items[LIndex];
+      if not (LArgument is TJSONString) or (LArgument is TJSONNumber) then
+        Exit;
+      AArguments[LIndex] := LArgument.Value;
+    end;
+    ACommand := LCommand.Value;
+    Result := ACommand <> '';
+  finally
+    if Assigned(LEntry) then
+      LEntry.Free
+    else
+    begin
+      LCommand.Free;
+      LArguments.Free;
+    end;
+  end;
 end;
 
 function OwnershipText(const AClient: TClientDefinition; const AHash, APendingHash: TArray<string>; const AState: string): string;
@@ -595,6 +653,20 @@ begin
   AResult.AddPair('registered', TJSONBool.Create(ARegistered));
 end;
 
+function RegisteredJSONMatches(const ACurrent, AExpected: string): Boolean;
+var
+  LCurrent: TJSONValue;
+begin
+  LCurrent := TJSONObject.ParseJSONValue(ACurrent);
+  try
+    Result := False;
+    if LCurrent is TJSONObject then
+      Result := LCurrent.ToJSON = AExpected;
+  finally
+    LCurrent.Free;
+  end;
+end;
+
 function ProcessClient(const AClient: TClientDefinition; const AAction: string; AExplicit: Boolean;
   const AExpectedConfigHash: string = ''; const AExpectedOwnershipHash: string = ''): TJSONObject;
 var
@@ -612,6 +684,7 @@ var
   LAllOwned: Boolean;
   LRemove: Boolean;
   LCodex: TJSONObject;
+  LCodexError: string;
   LCodexRegistered: Boolean;
   LCodexNeedsUpdate: Boolean;
   LSidecarExists: Boolean;
@@ -622,6 +695,9 @@ var
   LNextHashes: TArray<string>;
   LNextEntry: string;
   LDesiredEntry: string;
+  LLocalBridge, LCommand, LRegisteredCommand, LStatusBridge: string;
+  LArguments, LRegisteredArguments: TArray<string>;
+  LBridgesCompatible: Boolean;
 begin
   Result := TJSONObject.Create;
   Result.AddPair('id', AClient.Id);
@@ -637,9 +713,10 @@ begin
   Result.AddPair('launcher_supported', TJSONBool.Create(AClient.LauncherSupported));
   if AClient.LauncherSupported then
   begin
+    LLocalBridge := BridgeFileName;
     Result.AddPair('launcher_transport', 'stdio');
-    Result.AddPair('bridge_path', BridgeFileName);
-    Result.AddPair('bridge_exists', TJSONBool.Create(TFile.Exists(BridgeFileName)));
+    Result.AddPair('bridge_path', LLocalBridge);
+    Result.AddPair('bridge_exists', TJSONBool.Create(TFile.Exists(LLocalBridge)));
   end;
   if (AClient.FileName <> '') and (AClient.Id <> 'codex') then
     Result.AddPair('ownership_file', OwnershipFile(AClient));
@@ -686,7 +763,9 @@ begin
       LCodex.TryGetValue<Boolean>('codex_entry_registered', LCodexRegistered);
       LCodex.TryGetValue<Boolean>('needs_update', LCodexNeedsUpdate);
       Result.AddPair('codex', LCodex);
-      if LCodexRegistered and LCodexNeedsUpdate then
+      if LCodex.TryGetValue<string>('codex_registration_error', LCodexError) then
+        SetStatus(Result, 'conflict', LCodexError, False)
+      else if LCodexRegistered and LCodexNeedsUpdate then
         SetStatus(Result, 'needs_update', DAIText(
           'Die verwaltete Codex-Registrierung passt nicht zu ',
           'The managed Codex registration does not match ',
@@ -774,7 +853,8 @@ begin
       end;
     end;
     Result.AddPair('launcher_registered', TJSONBool.Create((LEntryCount = 2) and LEntries[1].Owned));
-    if AClient.LauncherSupported and not TFile.Exists(BridgeFileName) and (AAction <> 'unregister') then
+    if AClient.LauncherSupported and not TFile.Exists(LLocalBridge) and
+      ((AAction = 'register') or ((AAction = 'status') and not LAllOwned)) then
     begin
       SetStatus(Result, 'missing_bridge', DAIText(
         'DAI.McpBridge.exe fehlt neben dem DAI-Package; native Delphi-Bridge zuerst bauen bzw. installieren.',
@@ -802,24 +882,60 @@ begin
       Exit;
     end;
     LNext := LText;
+    LBridgesCompatible := True;
     for LIndex := 0 to LEntryCount - 1 do
     begin
       LDesiredEntry := '';
       if not LRemove then
       begin
+        LCommand := LLocalBridge;
+        if LIndex = 1 then
+          LArguments := LauncherArguments(TDAISettings.Instance.Port);
+        if (AAction = 'status') and LAllOwned and ((LIndex = 1) or (AClient.Id = 'claude-desktop')) then
+        begin
+          if ExtractOwnedStdio(AClient.Format, LEntries[LIndex].Text, LRegisteredCommand, LRegisteredArguments) and
+            DAIBridgeVersionMatches(LRegisteredCommand) then
+          begin
+            LCommand := LRegisteredCommand;
+            LStatusBridge := LCommand;
+            if LIndex = 1 then
+            begin
+              if TDAICodexRegistration.LauncherArgumentsMatch(LRegisteredArguments, LArguments, AClient.RegistryRoot = '') then
+                LArguments := LRegisteredArguments
+              else
+                LBridgesCompatible := False;
+            end;
+          end
+          else
+            LBridgesCompatible := False;
+        end;
         if LIndex = 0 then
-          LDesiredEntry := BuildEntry(AClient)
+          LDesiredEntry := BuildEntry(AClient, TDAISettings.Instance.Port, TDAISettings.Instance.Token, LCommand)
         else
-          LDesiredEntry := BuildLauncherEntry(AClient);
+          LDesiredEntry := BuildLauncherEntry(AClient, TDAISettings.Instance.Token, LCommand, LArguments);
       end;
+      // Delphi versions serialize solidus differently. Only a read-only status check
+      // for an already verified owned entry can accept equivalent JSON.
+      if (AAction = 'status') and LAllOwned and (AClient.Format <> 'yaml') then
+        if RegisteredJSONMatches(LEntries[LIndex].Text, LDesiredEntry) then
+          Continue;
       LNext := TDAIClientConfigText.Merge(LNext, AClient.Format, LEntries[LIndex].Keys, LDesiredEntry, LRemove);
     end;
     if AAction = 'status' then
     begin
       if LOwned then
       begin
-        if LAllOwned and (LNext = LText) then
-          SetStatus(Result, 'registered', AClient.Note, True)
+        if LAllOwned and LBridgesCompatible and (LNext = LText) then
+        begin
+          if LStatusBridge <> '' then
+          begin
+            Result.RemovePair('bridge_path').Free;
+            Result.RemovePair('bridge_exists').Free;
+            Result.AddPair('bridge_path', LStatusBridge);
+            Result.AddPair('bridge_exists', TJSONBool.Create(True));
+          end;
+          SetStatus(Result, 'registered', AClient.Note, True);
+        end
         else
           SetStatus(Result, 'needs_update', DAIText(
             'Der verwaltete Eintrag passt nicht zu ',
@@ -896,6 +1012,8 @@ begin
   except
     on E: EDAIClientConfigConflict do
       SetStatus(Result, 'conflict', E.Message, LOwned);
+    on E: EDAIClientConfigFileError do
+      SetStatus(Result, 'error', E.Message, LOwned);
     on E: Exception do
       SetStatus(Result, 'error', DAIText(
         'Die Konfiguration konnte nicht sicher bearbeitet werden; Pfad und Schreibrechte prüfen.',
@@ -1166,41 +1284,20 @@ begin
   end;
 end;
 
-function ManualCodexConfig(const AClient: TClientDefinition; const APort: Integer; const AToken: string): string;
-var
-  LArguments: TJSONArray;
-  LArgument: string;
-begin
-  LArguments := TJSONArray.Create;
-  try
-    for LArgument in LauncherArguments(APort) do
-      LArguments.Add(LArgument);
-    Result := '[mcp_servers.' + AClient.ServerName + ']' + sLineBreak +
-      'url = ' + JsonString(Endpoint(APort)) + sLineBreak +
-      'enabled = true' + sLineBreak +
-      'http_headers = { Authorization = ' + JsonString('Bearer ' + AToken) + ' }' + sLineBreak +
-      '[mcp_servers.' + AClient.LauncherServerName + ']' + sLineBreak +
-      'command = ' + JsonString(BridgeFileName) + sLineBreak +
-      'args = ' + LArguments.ToJSON + sLineBreak +
-      'env = { DAI_MCP_TOKEN = ' + JsonString(AToken) + ' }' + sLineBreak +
-      'enabled = true';
-  finally
-    LArguments.Free;
-  end;
-end;
-
 function ManualClientConfig(const AClient: TClientDefinition; const APort: Integer; const AToken: string): string;
 var
   LKeys: TArray<string>;
 begin
   if AClient.Id = 'codex' then
-    Exit(ManualCodexConfig(AClient, APort, AToken));
-  Result := TDAIClientConfigText.Merge('', AClient.Format, AClient.Keys, BuildEntry(AClient, APort, AToken), False);
+    Exit(TDAICodexRegistration.BuildClientConfig(AClient.ServerName, AClient.LauncherServerName,
+      AClient.RegistryRoot, AToken, LauncherArguments(APort, True)));
+  Result := TDAIClientConfigText.Merge('', AClient.Format, AClient.Keys, BuildEntry(AClient, APort, AToken, BridgeFileName), False);
   if AClient.LauncherSupported then
   begin
     LKeys := Copy(AClient.Keys);
     LKeys[High(LKeys)] := AClient.LauncherServerName;
-    Result := TDAIClientConfigText.Merge(Result, AClient.Format, LKeys, BuildLauncherEntry(AClient, APort, AToken), False);
+    Result := TDAIClientConfigText.Merge(Result, AClient.Format, LKeys,
+      BuildLauncherEntry(AClient, AToken, BridgeFileName, LauncherArguments(APort)), False);
   end;
 end;
 
@@ -1210,6 +1307,7 @@ var
   LIndex: Integer;
   LFilter, LArguments, LConfig: string;
   LArgument: string;
+  LBridgeArguments: TJSONArray;
   LText: TStringList;
 begin
   ValidateConnection(APort, AToken);
@@ -1226,7 +1324,7 @@ begin
   end;
   LGeneric := BuildDefinition(2, AShared);
   LArguments := '';
-  for LArgument in LauncherArguments(APort) do
+  for LArgument in LauncherArguments(APort, LClient.Id = 'codex') do
   begin
     if LArguments <> '' then
       LArguments := LArguments + ', ';
@@ -1262,39 +1360,47 @@ begin
       'Server name: ',
       'Nom du serveur : ',
       'サーバー名: ') + LGeneric.ServerName);
-    LText.Add(DAIText(
-      'Transport: Streamable HTTP, nur lokaler Rechner',
-      'Transport: Streamable HTTP, local computer only',
-      'Transport : Streamable HTTP, ordinateur local uniquement',
-      'トランスポート: Streamable HTTP、ローカルコンピューターのみ'));
-    LText.Add('URL: ' + Endpoint(APort));
-    LText.Add(DAIText(
-      'HTTP-Header: Authorization: Bearer ',
-      'HTTP header: Authorization: Bearer ',
-      'En-tête HTTP : Authorization: Bearer ',
-      'HTTP ヘッダー: Authorization: Bearer ') + AToken);
-    LText.Add('');
-    LText.Add(DAIText(
-      'Alternativ MCP über STDIO:',
-      'Alternatively, MCP over STDIO:',
-      'Autre possibilité : MCP via STDIO :',
-      '代替接続: STDIO 経由の MCP:'));
-    LText.Add(DAIText(
-      'Programm: ',
-      'Program: ',
-      'Programme : ',
-      'プログラム: ') + BridgeFileName);
-    LText.Add(DAIText(
-      'Argumente (JSON-Liste): ["--url", ',
-      'Arguments (JSON array): ["--url", ',
-      'Arguments (tableau JSON) : ["--url", ',
-      '引数 (JSON 配列): ["--url", ') + JsonString(Endpoint(APort)) + ']');
-    LText.Add(DAIText(
-      'Umgebungsvariable: DAI_MCP_TOKEN=',
-      'Environment variable: DAI_MCP_TOKEN=',
-      'Variable d’environnement : DAI_MCP_TOKEN=',
-      '環境変数: DAI_MCP_TOKEN=') + AToken);
-    LText.Add('');
+    if (LClient.Id = 'codex') or (LClient.Id = 'claude-desktop') then
+    begin
+      LText.Add(DAIText('Transport: STDIO', 'Transport: STDIO', 'Transport : STDIO', 'トランスポート: STDIO'));
+      LText.Add('');
+    end
+    else
+    begin
+      LText.Add(DAIText(
+        'Transport: Streamable HTTP, nur lokaler Rechner',
+        'Transport: Streamable HTTP, local computer only',
+        'Transport : Streamable HTTP, ordinateur local uniquement',
+        'トランスポート: Streamable HTTP、ローカルコンピューターのみ'));
+      LText.Add('URL: ' + Endpoint(APort));
+      LText.Add(DAIText(
+        'HTTP-Header: Authorization: Bearer ',
+        'HTTP header: Authorization: Bearer ',
+        'En-tête HTTP : Authorization: Bearer ',
+        'HTTP ヘッダー: Authorization: Bearer ') + AToken);
+      LText.Add('');
+      LText.Add(DAIText(
+        'Alternativ MCP über STDIO:',
+        'Alternatively, MCP over STDIO:',
+        'Autre possibilité : MCP via STDIO :',
+        '代替接続: STDIO 経由の MCP:'));
+      LText.Add(DAIText(
+        'Programm: ',
+        'Program: ',
+        'Programme : ',
+        'プログラム: ') + BridgeFileName);
+      LBridgeArguments := BrokerArguments(LGeneric);
+      try
+        LText.Add(DAIText(
+          'Argumente (JSON-Liste): ',
+          'Arguments (JSON array): ',
+          'Arguments (tableau JSON) : ',
+          '引数 (JSON 配列): ') + LBridgeArguments.ToJSON);
+      finally
+        LBridgeArguments.Free;
+      end;
+      LText.Add('');
+    end;
     LText.Add(DAIText(
       'Zusätzlicher Starthelfer (MCP über STDIO): ',
       'Additional launcher (MCP over STDIO): ',

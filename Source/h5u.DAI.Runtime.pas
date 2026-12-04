@@ -15,9 +15,12 @@ type
     class function ValidateServerConfiguration(const APort: Integer; const AToken: string; out AError: string): Boolean; static;
     class function StartServer: Boolean; overload; static;
     class function StartServer(const APort: Integer; const AToken: string): Boolean; overload; static;
+    class function StartServer(const APort: Integer; const AToken: string; const AHTTPEnabled: Boolean): Boolean; overload; static;
     class function ServerPort: Integer; static;
     class function StopServer: Boolean; static;
     class function ServerActive: Boolean; static;
+    class function ServerConnected: Boolean; static;
+    class function ServerHTTPRequested: Boolean; static;
     class function LastServerError: string; static;
     class function TryGetMCPAccessAgeMs(out AAgeMs: UInt64): Boolean; static;
   end;
@@ -28,7 +31,7 @@ uses
   System.Classes,
   System.SysUtils,
   h5u.DAI.Log,
-  h5u.DAI.MCP.Server,
+  h5u.DAI.Broker.IDE,
   h5u.DAI.OTA.Build,
   h5u.DAI.OTA.CodeInsight,
   h5u.DAI.OTA.Evaluation,
@@ -46,10 +49,10 @@ begin
   FLastServerError := '';
   try
     if not Assigned(FServer) then
-      FServer := TDAIMCPServer.Create;
+      FServer := TDAIBrokerIDE.Create;
 
-    Result := TDAIMCPServer(FServer).ApplySettings;
-    FLastServerError := TDAIMCPServer(FServer).LastError;
+    Result := TDAIBrokerIDE(FServer).ApplySettings;
+    FLastServerError := TDAIBrokerIDE(FServer).LastError;
     if not Result and (FLastServerError = '') then
       FLastServerError := 'Der MCP-Server konnte nicht gestartet beziehungsweise gestoppt werden.';
   except
@@ -64,7 +67,7 @@ end;
 
 class function TDAIRuntime.ValidateServerConfiguration(const APort: Integer; const AToken: string; out AError: string): Boolean;
 begin
-  Result := TDAIMCPServer.ValidateConfiguration(APort, AToken, AError);
+  Result := TDAIBrokerIDE.ValidateConfiguration(APort, AToken, AError);
 end;
 
 class function TDAIRuntime.StartServer: Boolean;
@@ -72,13 +75,13 @@ begin
   FLastServerError := '';
   try
     if not Assigned(FServer) then
-      FServer := TDAIMCPServer.Create;
-    if not TDAIMCPServer(FServer).Active then
+      FServer := TDAIBrokerIDE.Create;
+    if not TDAIBrokerIDE(FServer).Active then
       TDAISettings.Instance.RefreshConnectionSettings;
-    // The server checks shutdown before idempotence and preserves an active
+    // The backend checks shutdown before idempotence and preserves an active
     // temporary configuration instead of applying the persisted settings.
-    Result := TDAIMCPServer(FServer).Start;
-    FLastServerError := TDAIMCPServer(FServer).LastError;
+    Result := TDAIBrokerIDE(FServer).Start;
+    FLastServerError := TDAIBrokerIDE(FServer).LastError;
   except
     on E: Exception do
     begin
@@ -91,14 +94,20 @@ end;
 
 class function TDAIRuntime.StartServer(const APort: Integer; const AToken: string): Boolean;
 begin
+  Result := StartServer(APort, AToken, TDAISettings.Instance.HTTPEnabled);
+end;
+
+class function TDAIRuntime.StartServer(const APort: Integer; const AToken: string; const AHTTPEnabled: Boolean): Boolean;
+begin
   FLastServerError := '';
-  if not ValidateServerConfiguration(APort, AToken, FLastServerError) then
-    Exit(False);
+  if AHTTPEnabled then
+    if not ValidateServerConfiguration(APort, AToken, FLastServerError) then
+      Exit(False);
   try
     if not Assigned(FServer) then
-      FServer := TDAIMCPServer.Create;
-    Result := TDAIMCPServer(FServer).Start(APort, AToken);
-    FLastServerError := TDAIMCPServer(FServer).LastError;
+      FServer := TDAIBrokerIDE.Create;
+    Result := TDAIBrokerIDE(FServer).Start(APort, AToken, AHTTPEnabled);
+    FLastServerError := TDAIBrokerIDE(FServer).LastError;
   except
     on E: Exception do
     begin
@@ -112,7 +121,7 @@ end;
 class function TDAIRuntime.ServerPort: Integer;
 begin
   if Assigned(FServer) then
-    Result := TDAIMCPServer(FServer).Port
+    Result := TDAIBrokerIDE(FServer).Port
   else
     Result := 0;
 end;
@@ -122,11 +131,11 @@ begin
   FLastServerError := '';
   try
     if Assigned(FServer) then
-      Result := TDAIMCPServer(FServer).Stop
+      Result := TDAIBrokerIDE(FServer).Stop
     else
       Result := True;
     if Assigned(FServer) then
-      FLastServerError := TDAIMCPServer(FServer).LastError;
+      FLastServerError := TDAIBrokerIDE(FServer).LastError;
     if Result then
       TDAIPermissionManager.Instance.ClearAllSessions;
   except
@@ -147,9 +156,23 @@ end;
 class function TDAIRuntime.ServerActive: Boolean;
 begin
   if Assigned(FServer) then
-    Result := TDAIMCPServer(FServer).Active
+    Result := TDAIBrokerIDE(FServer).Active
   else
     Result := False;
+end;
+
+class function TDAIRuntime.ServerConnected: Boolean;
+begin
+  if Assigned(FServer) then
+    Exit(TDAIBrokerIDE(FServer).Connected);
+  Result := False;
+end;
+
+class function TDAIRuntime.ServerHTTPRequested: Boolean;
+begin
+  if Assigned(FServer) then
+    Exit(TDAIBrokerIDE(FServer).HTTPRequested);
+  Result := False;
 end;
 
 class function TDAIRuntime.TryGetMCPAccessAgeMs(out AAgeMs: UInt64): Boolean;
@@ -160,7 +183,7 @@ begin
   AAgeMs := 0;
   if not Assigned(FServer) then
     Exit(False);
-  LLastAccess := TDAIMCPServer(FServer).LastMCPAccessTick;
+  LLastAccess := TDAIBrokerIDE(FServer).LastMCPAccessTick;
   if LLastAccess = 0 then
     Exit(False);
   LNow := TThread.GetTickCount64;
@@ -203,14 +226,14 @@ begin
     try
       if Assigned(FServer) then
       begin
-        if not TDAIMCPServer(FServer).Stop then
+        if not TDAIBrokerIDE(FServer).Stop then
         begin
-          FLastServerError := TDAIMCPServer(FServer).LastError;
+          FLastServerError := TDAIBrokerIDE(FServer).LastError;
           if FLastServerError = '' then
             FLastServerError := 'Der MCP-Server konnte nicht vollständig beendet werden; die Laufzeit bleibt bis zum erfolgreichen Stop erhalten.';
           Exit;
         end;
-        FLastServerError := TDAIMCPServer(FServer).LastError;
+        FLastServerError := TDAIBrokerIDE(FServer).LastError;
       end;
       FreeAndNil(FServer);
     except

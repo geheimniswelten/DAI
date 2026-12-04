@@ -20,13 +20,16 @@ type
     FManualRegistrationChangePending: Boolean;
     FManualRegistrationChangeShared: Boolean;
     FLogAccessPoints: Boolean;
+    FHTTPEnabled: Boolean;
     FPort: Integer;
     FToken: string;
     FUseSharedConnectionSettings: Boolean;
     FConnectionBaselineKnown: array[Boolean] of Boolean;
+    FConnectionBaselineHTTPEnabled: array[Boolean] of Boolean;
     FConnectionBaselinePort: array[Boolean] of Integer;
     FConnectionBaselineToken: array[Boolean] of string;
     FLoadedConnectionShared: Boolean;
+    FLoadedHTTPEnabled: Boolean;
     FLoadedConnectionPort: Integer;
     FLoadedConnectionToken: string;
     FCustomReadDirectories: TStringList;
@@ -48,7 +51,9 @@ type
     function GenerateToken: string;
     procedure Load;
     procedure Save;
-    function ReadConnectionSettings(const AShared: Boolean; out APort: Integer; out AToken: string): Boolean;
+    function ReadConnectionSettings(const AShared: Boolean; out APort: Integer; out AToken: string): Boolean; overload;
+    function ReadConnectionSettings(const AShared: Boolean; out APort: Integer; out AToken: string; out AHTTPEnabled: Boolean): Boolean; overload;
+    function ReadHTTPEnabled(const AShared: Boolean): Boolean;
     procedure RefreshConnectionSettings;
     procedure DiscardLifecycleChange;
     procedure DiscardManualRegistrationChange;
@@ -67,6 +72,7 @@ type
     property ManualClientRegistrations: string read GetManualClientRegistrations write SetManualClientRegistrations;
     property ManualClientRegistration: Boolean read GetManualClientRegistration write SetManualClientRegistration;
     property LogAccessPoints: Boolean read FLogAccessPoints write FLogAccessPoints;
+    property HTTPEnabled: Boolean read FHTTPEnabled write FHTTPEnabled;
     property Port: Integer read FPort write FPort;
     property Token: string read FToken write FToken;
     property UseSharedConnectionSettings: Boolean read FUseSharedConnectionSettings write FUseSharedConnectionSettings;
@@ -90,6 +96,7 @@ uses
 
 const
   CSharedConnectionRegistryRoot = 'Software\DelphiAI\DAI\Connection';
+  CHTTPEnabledValue = 'HTTPEnabled';
 
 function AcquireConnectionSettingsMutex: THandle;
 var
@@ -202,6 +209,46 @@ begin
   end;
 end;
 
+function ReadStoredHTTPEnabled(const ARegistryRoot: string; const AShared: Boolean): Boolean;
+var
+  LRegistry: TRegistry;
+  LAccess: Cardinal;
+begin
+  Result := False;
+  LAccess := KEY_READ;
+  if AShared then
+    LAccess := LAccess or KEY_WOW64_64KEY;
+  LRegistry := TRegistry.Create(LAccess);
+  try
+    LRegistry.RootKey := HKEY_CURRENT_USER;
+    if not LRegistry.OpenKeyReadOnly(ARegistryRoot) then
+      Exit;
+    if LRegistry.GetDataType(CHTTPEnabledValue) = rdInteger then
+      Result := LRegistry.ReadBool(CHTTPEnabledValue);
+  finally
+    LRegistry.Free;
+  end;
+end;
+
+procedure WriteStoredHTTPEnabled(const ARegistryRoot: string; const AShared, AEnabled: Boolean);
+var
+  LRegistry: TRegistry;
+  LAccess: Cardinal;
+begin
+  LAccess := KEY_READ or KEY_WRITE;
+  if AShared then
+    LAccess := LAccess or KEY_WOW64_64KEY;
+  LRegistry := TRegistry.Create(LAccess);
+  try
+    LRegistry.RootKey := HKEY_CURRENT_USER;
+    if not LRegistry.OpenKey(ARegistryRoot, True) then
+      RaiseLastOSError;
+    LRegistry.WriteBool(CHTTPEnabledValue, AEnabled);
+  finally
+    LRegistry.Free;
+  end;
+end;
+
 procedure WriteStoredConnectionSettings(const ARegistryRoot: string; const AShared: Boolean; const APort: Integer; const AToken: string);
 var
   LRegistry: TRegistry;
@@ -245,6 +292,7 @@ begin
   FLifecycleChangePending := False;
   FManualRegistrationChangePending := False;
   FLogAccessPoints := False;
+  FHTTPEnabled := False;
   FPort := CDAIDefaultPort;
   FToken := GenerateToken;
   FUseSharedConnectionSettings := True;
@@ -552,10 +600,16 @@ begin
       if FToken = '' then
         FToken := GenerateToken;
     end;
+    if FUseSharedConnectionSettings then
+      FHTTPEnabled := ReadStoredHTTPEnabled(CSharedConnectionRegistryRoot, True)
+    else
+      FHTTPEnabled := ReadStoredHTTPEnabled(FRegistryRoot, False);
     FConnectionBaselineKnown[FUseSharedConnectionSettings] := True;
+    FConnectionBaselineHTTPEnabled[FUseSharedConnectionSettings] := FHTTPEnabled;
     FConnectionBaselinePort[FUseSharedConnectionSettings] := FPort;
     FConnectionBaselineToken[FUseSharedConnectionSettings] := FToken;
     FLoadedConnectionShared := FUseSharedConnectionSettings;
+    FLoadedHTTPEnabled := FHTTPEnabled;
     FLoadedConnectionPort := FPort;
     FLoadedConnectionToken := FToken;
   finally
@@ -564,6 +618,13 @@ begin
 end;
 
 function TDAISettings.ReadConnectionSettings(const AShared: Boolean; out APort: Integer; out AToken: string): Boolean;
+var
+  LHTTPEnabled: Boolean;
+begin
+  Result := ReadConnectionSettings(AShared, APort, AToken, LHTTPEnabled);
+end;
+
+function TDAISettings.ReadConnectionSettings(const AShared: Boolean; out APort: Integer; out AToken: string; out AHTTPEnabled: Boolean): Boolean;
 var
   LRegistryRoot: string;
   LMutex: THandle;
@@ -583,8 +644,27 @@ begin
     // A preview is also the edit baseline for that destination. Active values
     // and the registry remain unchanged until the options are applied.
     FConnectionBaselineKnown[AShared] := True;
+    AHTTPEnabled := ReadStoredHTTPEnabled(LRegistryRoot, AShared);
+    FConnectionBaselineHTTPEnabled[AShared] := AHTTPEnabled;
     FConnectionBaselinePort[AShared] := APort;
     FConnectionBaselineToken[AShared] := AToken;
+  finally
+    ReleaseConnectionSettingsMutex(LMutex);
+  end;
+end;
+
+function TDAISettings.ReadHTTPEnabled(const AShared: Boolean): Boolean;
+var
+  LRegistryRoot: string;
+  LMutex: THandle;
+begin
+  if AShared then
+    LRegistryRoot := CSharedConnectionRegistryRoot
+  else
+    LRegistryRoot := FRegistryRoot;
+  LMutex := AcquireConnectionSettingsMutex;
+  try
+    Result := ReadStoredHTTPEnabled(LRegistryRoot, AShared);
   finally
     ReleaseConnectionSettingsMutex(LMutex);
   end;
@@ -599,7 +679,7 @@ var
   LShared: Boolean;
 begin
   if (FUseSharedConnectionSettings <> FLoadedConnectionShared) or
-    (FPort <> FLoadedConnectionPort) or (FToken <> FLoadedConnectionToken) then
+    (FPort <> FLoadedConnectionPort) or (FToken <> FLoadedConnectionToken) or (FHTTPEnabled <> FLoadedHTTPEnabled) then
     Exit;
   LMutex := AcquireConnectionSettingsMutex;
   try
@@ -614,10 +694,13 @@ begin
       FToken := LToken;
     end;
     FUseSharedConnectionSettings := LShared;
+    FHTTPEnabled := ReadStoredHTTPEnabled(LRegistryRoot, LShared);
     FConnectionBaselineKnown[FUseSharedConnectionSettings] := True;
+    FConnectionBaselineHTTPEnabled[FUseSharedConnectionSettings] := FHTTPEnabled;
     FConnectionBaselinePort[FUseSharedConnectionSettings] := FPort;
     FConnectionBaselineToken[FUseSharedConnectionSettings] := FToken;
     FLoadedConnectionShared := FUseSharedConnectionSettings;
+    FLoadedHTTPEnabled := FHTTPEnabled;
     FLoadedConnectionPort := FPort;
     FLoadedConnectionToken := FToken;
   finally
@@ -730,6 +813,7 @@ var
   LStoredToken: string;
   LConnectionChanged: Boolean;
   LConnectionClean: Boolean;
+  LHTTPChanged: Boolean;
   LManualAccess: Cardinal;
 begin
   if not InRange(FPort, 1024, 65535) then
@@ -743,8 +827,15 @@ begin
   try
     LConnectionClean := (FUseSharedConnectionSettings = FLoadedConnectionShared) and
       (FPort = FLoadedConnectionPort) and (FToken = FLoadedConnectionToken);
-    if LConnectionClean then
+    if LConnectionClean and (FHTTPEnabled = FLoadedHTTPEnabled) then
+    begin
       FUseSharedConnectionSettings := ReadStoredConnectionMode(FRegistryRoot);
+      LHTTPChanged := False;
+    end
+    else if FConnectionBaselineKnown[FUseSharedConnectionSettings] then
+      LHTTPChanged := FHTTPEnabled <> FConnectionBaselineHTTPEnabled[FUseSharedConnectionSettings]
+    else
+      LHTTPChanged := FHTTPEnabled <> FLoadedHTTPEnabled;
     LConnectionChanged := not FConnectionBaselineKnown[FUseSharedConnectionSettings] or
       (FPort <> FConnectionBaselinePort[FUseSharedConnectionSettings]) or
       (FToken <> FConnectionBaselineToken[FUseSharedConnectionSettings]);
@@ -769,6 +860,11 @@ begin
     else
       WriteStoredConnectionSettings(LRegistryRoot, FUseSharedConnectionSettings,
         FPort, FToken);
+
+    if LHTTPChanged then
+      WriteStoredHTTPEnabled(LRegistryRoot, FUseSharedConnectionSettings, FHTTPEnabled)
+    else
+      FHTTPEnabled := ReadStoredHTTPEnabled(LRegistryRoot, FUseSharedConnectionSettings);
 
     LRegistry := TRegistry.Create(KEY_READ or KEY_WRITE);
     try
@@ -826,9 +922,11 @@ begin
       end;
     end;
     FConnectionBaselineKnown[FUseSharedConnectionSettings] := True;
+    FConnectionBaselineHTTPEnabled[FUseSharedConnectionSettings] := FHTTPEnabled;
     FConnectionBaselinePort[FUseSharedConnectionSettings] := FPort;
     FConnectionBaselineToken[FUseSharedConnectionSettings] := FToken;
     FLoadedConnectionShared := FUseSharedConnectionSettings;
+    FLoadedHTTPEnabled := FHTTPEnabled;
     FLoadedConnectionPort := FPort;
     FLoadedConnectionToken := FToken;
   finally

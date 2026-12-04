@@ -12,15 +12,20 @@ type
     FURL: string;
     FExecutable: string;
     FProfile: string;
+    FRegistryKey: string;
     FRegisteredVersion: string;
     FToken: string;
     FPort: Word;
     FStartedProcess: TDAIIDEProcess;
-    function ProbeDAI(const AProcesses: TArray<TDAIIDEProcess>): TJSONObject;
+    function MatchesProfile(const AEndpoint: TJSONObject): Boolean;
+    function MatchesRegisteredIDE(const AProcess: TDAIIDEProcess; const AEndpoint: TJSONObject): Boolean;
+    function ProbeBroker(const AProcesses: TArray<TDAIIDEProcess>; const AInstances: TJSONArray): TJSONObject;
+    function ProbeHTTP(const AProcesses: TArray<TDAIIDEProcess>; const AInstances: TJSONArray): TJSONObject;
     function StartIDE(const ATimeoutMs: Cardinal): TJSONObject;
     function StopIDE(const AArguments: TJSONObject; const ATimeoutMs: Cardinal): TJSONObject;
   public
     constructor CreateFromCommandLine;
+    constructor CreateForBroker(const AExecutable, AProfile, ARegistryKey, AVersion: string);
     function Status: TJSONObject;
     function Call(const AName: string; const AArguments: TJSONObject): TJSONObject;
   end;
@@ -37,6 +42,7 @@ uses
   System.SysUtils,
   Winapi.Messages,
   Winapi.Windows,
+  h5u.DAI.Broker.Pipe,
   h5u.DAI.Consts,
   h5u.DAI.Lifecycle.Policy,
   h5u.DAI.WinAPI.TCP;
@@ -119,11 +125,40 @@ begin
   Result := LValue.Value;
 end;
 
+function NormalizeRegistryKey(const AKey: string): string;
+var
+  LCharacter: Char;
+begin
+  Result := '';
+  if Length(AKey) > 1024 then
+    Exit;
+  for LCharacter in AKey do
+    if (Ord(LCharacter) < 32) or (Ord(LCharacter) = 127) then
+      Exit;
+  Result := StringReplace(AKey, '/', '\', [rfReplaceAll]).Trim(['\']);
+  while Result.Contains('\\') do
+    Result := StringReplace(Result, '\\', '\', [rfReplaceAll]);
+  if not Result.StartsWith('Software\', True) then
+    Result := '';
+end;
+
+function NormalizedIDEPath(const AExecutable: string): string;
+begin
+  if not TPath.IsPathRooted(AExecutable) or not SameText(TPath.GetFileName(AExecutable), 'bds.exe') then
+    raise EArgumentException.Create('--ide muss der vollständige Pfad einer bds.exe sein.');
+  Result := TPath.GetFullPath(AExecutable);
+end;
+
+function HasInvalidLauncherCharacters(const AValue: string): Boolean;
+begin
+  Result := (Pos(#0, AValue) > 0) or (Pos(#13, AValue) > 0) or (Pos(#10, AValue) > 0);
+end;
+
 constructor TDAILauncher.CreateFromCommandLine;
 var
   LIndex, LPort: Integer;
-  LKey, LValue, LPortText: string;
-  LSeen: TJSONObject;
+  LKey, LValue, LPortText, LIDEVersion, LProfile: string;
+  LSeen, LFileInfo: TJSONObject;
 begin
   inherited Create;
   LSeen := TJSONObject.Create;
@@ -146,6 +181,12 @@ begin
         FRegisteredVersion := LValue
       else if LKey = '--ide-profile' then
         FProfile := LValue
+      else if LKey = '--ide-registry' then
+      begin
+        FRegistryKey := NormalizeRegistryKey(LValue);
+        if FRegistryKey = '' then
+          raise EArgumentException.Create('--ide-registry benötigt einen gültigen HKCU-Software-Registrypfad.');
+      end
       else
         raise EArgumentException.Create('Unbekannter Starthelfer-Parameter.');
       Inc(LIndex, 2);
@@ -159,15 +200,42 @@ begin
   if not TryStrToInt(LPortText, LPort) or (LPort < 1024) or (LPort > 65535) then
     raise EArgumentException.Create('Ungültiger DAI-Port.');
   FPort := LPort;
-  if not TPath.IsPathRooted(FExecutable) or not SameText(TPath.GetFileName(FExecutable), 'bds.exe') then
-    raise EArgumentException.Create('--ide muss der vollständige Pfad einer bds.exe sein.');
-  FExecutable := TPath.GetFullPath(FExecutable);
+  FExecutable := NormalizedIDEPath(FExecutable);
   if Trim(FRegisteredVersion) = '' then
     raise EArgumentException.Create('--dai-version fehlt. Bitte den Client erneut über DAI registrieren.');
   FToken := GetEnvironmentVariable('DAI_MCP_TOKEN');
   for LValue in [FProfile, FRegisteredVersion, FToken] do
-    if (Pos(#0, LValue) > 0) or (Pos(#13, LValue) > 0) or (Pos(#10, LValue) > 0) then
+    if HasInvalidLauncherCharacters(LValue) then
       raise EArgumentException.Create('Die Starthelfer-Konfiguration enthält Steuerzeichen.');
+  if FRegistryKey = '' then
+  begin
+    // Older registrations carry only the -r value. The BDS file's product version
+    // completes the standard registry path for that profile.
+    LFileInfo := TDAILauncherProcesses.FileInfo(FExecutable);
+    try
+      LIDEVersion := LFileInfo.GetValue<string>('ide_version', '');
+    finally
+      LFileInfo.Free;
+    end;
+    LProfile := FProfile;
+    if LProfile = '' then
+      LProfile := 'BDS';
+    if LIDEVersion <> '' then
+      FRegistryKey := NormalizeRegistryKey('Software\Embarcadero\' + LProfile + '\' + LIDEVersion);
+  end;
+end;
+
+constructor TDAILauncher.CreateForBroker(const AExecutable, AProfile, ARegistryKey, AVersion: string);
+begin
+  inherited Create;
+  FExecutable := NormalizedIDEPath(AExecutable);
+  FProfile := AProfile;
+  FRegistryKey := NormalizeRegistryKey(ARegistryKey);
+  FRegisteredVersion := AVersion;
+  if (FRegistryKey = '') or (Trim(FRegisteredVersion) = '') or
+    HasInvalidLauncherCharacters(FProfile) or HasInvalidLauncherCharacters(FRegisteredVersion) then
+    raise EArgumentException.Create('Die beim Broker hinterlegte IDE-Konfiguration ist ungültig.');
+  // The broker resolves DAI readiness by the authenticated pipe only.
 end;
 
 function ResponseDAIVersion(const AResponse: IHTTPResponse): string;
@@ -254,16 +322,129 @@ begin
   end;
 end;
 
-function TDAILauncher.ProbeDAI(const AProcesses: TArray<TDAIIDEProcess>): TJSONObject;
+function ListBrokerInstances: TJSONArray;
 var
-  LAuthenticated, LHTTPReachable, LMatches, LOwnerVerified: Boolean;
+  LRequest: TJSONObject;
+  LReply: TJSONObject;
+  LInstances: TJSONArray;
+begin
+  Result := nil;
+  LRequest := TJSONObject.Create;
+  try
+    LRequest.AddPair('op', 'list');
+    try
+      LReply := DAIBrokerPipeRequest(LRequest, 500);
+      try
+        if not Assigned(LReply) then
+          Exit;
+        if not LReply.GetValue<Boolean>('ok', False) then
+          Exit;
+        LInstances := LReply.GetValue<TJSONArray>('instances', nil);
+        if Assigned(LInstances) then
+          Result := LInstances.Clone as TJSONArray;
+      finally
+        LReply.Free;
+      end;
+    except
+      // An unavailable broker still permits the verified legacy HTTP probe.
+    end;
+  finally
+    LRequest.Free;
+  end;
+end;
+
+function FindBrokerEndpoint(const AInstances: TJSONArray; const AProcess: TDAIIDEProcess): TJSONObject;
+var
+  LItem: TJSONValue;
+  LEndpoint: TJSONObject;
+begin
+  Result := nil;
+  if not Assigned(AInstances) or not AProcess.Verified then
+    Exit;
+  for LItem in AInstances do
+  begin
+    if not (LItem is TJSONObject) then
+      Continue;
+    LEndpoint := TJSONObject(LItem);
+    if (LEndpoint.GetValue<Int64>('pid', 0) = AProcess.ProcessId) and
+      (LEndpoint.GetValue<string>('creation_time', '') = AProcess.CreationTime) and
+      TDAILauncherProcesses.SameExecutable(LEndpoint.GetValue<string>('bds_path', ''), AProcess.Executable) then
+      Exit(LEndpoint);
+  end;
+end;
+
+function TDAILauncher.MatchesProfile(const AEndpoint: TJSONObject): Boolean;
+begin
+  Result := False;
+  if Assigned(AEndpoint) and (FRegistryKey <> '') then
+    Result := SameText(AEndpoint.GetValue<string>('registry_key', ''), FRegistryKey);
+end;
+
+function TDAILauncher.MatchesRegisteredIDE(const AProcess: TDAIIDEProcess; const AEndpoint: TJSONObject): Boolean;
+begin
+  Result := TDAILauncherProcesses.SameExecutable(AProcess.Executable, FExecutable);
+  if Result and Assigned(AEndpoint) and (FRegistryKey <> '') then
+    Result := MatchesProfile(AEndpoint);
+end;
+
+function TDAILauncher.ProbeBroker(const AProcesses: TArray<TDAIIDEProcess>; const AInstances: TJSONArray): TJSONObject;
+var
+  LProcess, LMatch: TDAIIDEProcess;
+  LEndpoint, LMatchedEndpoint: TJSONObject;
+  LState, LVersion: string;
+  LCount: Integer;
+begin
+  Result := nil;
+  LCount := 0;
+  LMatch := Default(TDAIIDEProcess);
+  LMatchedEndpoint := nil;
+  for LProcess in AProcesses do
+  begin
+    LEndpoint := FindBrokerEndpoint(AInstances, LProcess);
+    if MatchesProfile(LEndpoint) and TDAILauncherProcesses.SameExecutable(LProcess.Executable, FExecutable) then
+    begin
+      Inc(LCount);
+      LMatch := LProcess;
+      LMatchedEndpoint := LEndpoint;
+    end;
+  end;
+  if LCount = 0 then
+    Exit;
+  if LCount = 1 then
+  begin
+    LState := 'active';
+    LVersion := LMatchedEndpoint.GetValue<string>('version', '');
+  end
+  else
+  begin
+    LState := 'ambiguous';
+    LVersion := '';
+    LMatch := Default(TDAIIDEProcess);
+  end;
+  Result := TJSONObject.Create;
+  Result.AddPair('state', LState);
+  Result.AddPair('transport', 'named_pipe');
+  Result.AddPair('broker_reachable', TJSONBool.Create(True));
+  Result.AddPair('http_reachable', TJSONBool.Create(False));
+  Result.AddPair('authenticated', TJSONBool.Create(LCount = 1));
+  Result.AddPair('version', LVersion);
+  Result.AddPair('process_id', TJSONNumber.Create(Int64(LMatch.ProcessId)));
+  Result.AddPair('matches_registered_ide', TJSONBool.Create(LCount = 1));
+  Result.AddPair('endpoint', FURL);
+  if LCount = 1 then
+    Result.AddPair('instance_id', LMatchedEndpoint.GetValue<string>('instance_id', ''));
+end;
+
+function TDAILauncher.ProbeHTTP(const AProcesses: TArray<TDAIIDEProcess>; const AInstances: TJSONArray): TJSONObject;
+var
+  LAuthenticated, LHTTPListening, LHTTPReachable, LMatches, LOwnerVerified: Boolean;
   LClient: THTTPClient;
   LHeaders: TNetHeaders;
   LOwner, LOwnerAfter: TDAITCPListenerOwner;
   LProcess, LOwnerProcess: TDAIIDEProcess;
   LOwnerHandle: THandle;
   LResponse: IHTTPResponse;
-  LState, LVersion: string;
+  LState, LTransport, LVersion: string;
   LStream: TStringStream;
 begin
   LState := 'unreachable';
@@ -274,7 +455,14 @@ begin
   LVersion := '';
   LOwner := Default(TDAITCPListenerOwner);
   LOwnerProcess := Default(TDAIIDEProcess);
-  if TDAITCPListener.TryFindIPv4Owner(FPort, LOwner) then
+  LHTTPListening := False;
+  LTransport := 'named_pipe';
+  if FPort <> 0 then
+  begin
+    LHTTPListening := TDAITCPListener.TryFindIPv4Owner(FPort, LOwner);
+    LTransport := 'http';
+  end;
+  if LHTTPListening then
   begin
     LState := 'unverified';
     for LProcess in AProcesses do
@@ -282,7 +470,7 @@ begin
       begin
         LOwnerVerified := True;
         LOwnerProcess := LProcess;
-        LMatches := TDAILauncherProcesses.SameExecutable(LProcess.Executable, FExecutable);
+        LMatches := MatchesRegisteredIDE(LProcess, FindBrokerEndpoint(AInstances, LProcess));
         Break;
       end;
     LOwnerHandle := 0;
@@ -349,6 +537,8 @@ begin
   end;
   Result := TJSONObject.Create;
   Result.AddPair('state', LState);
+  Result.AddPair('transport', LTransport);
+  Result.AddPair('broker_reachable', TJSONBool.Create(Assigned(AInstances)));
   Result.AddPair('http_reachable', TJSONBool.Create(LHTTPReachable));
   Result.AddPair('authenticated', TJSONBool.Create(LAuthenticated));
   Result.AddPair('version', LVersion);
@@ -359,8 +549,8 @@ end;
 
 function TDAILauncher.Status: TJSONObject;
 var
-  LArray: TJSONArray;
-  LIDE, LPolicy: TJSONObject;
+  LArray, LInstances: TJSONArray;
+  LIDE, LPolicy, LEndpoint, LProcessInfo, LDAI, LStatus: TJSONObject;
   LIDEIsRunning, LComplete, LProfileVerified: Boolean;
   LAllowed: Boolean;
   LReason: string;
@@ -368,44 +558,68 @@ var
   LProcesses: TArray<TDAIIDEProcess>;
 begin
   LProcesses := TDAILauncherProcesses.List;
-  Result := TJSONObject.Create;
+  LInstances := ListBrokerInstances;
+  LStatus := nil;
   try
+    LStatus := TJSONObject.Create;
     LAllowed := TDAILifecyclePolicy.ReadAllowed(LReason);
     LPolicy := TJSONObject.Create;
-    Result.AddPair('lifecycle_control', LPolicy);
+    LStatus.AddPair('lifecycle_control', LPolicy);
     LPolicy.AddPair('allowed', TJSONBool.Create(LAllowed));
     LPolicy.AddPair('reason', LReason);
     LPolicy.AddPair('scope', 'windows_user');
     LArray := TJSONArray.Create;
-    Result.AddPair('running_ides', LArray);
+    LStatus.AddPair('running_ides', LArray);
     LIDEIsRunning := False;
     LComplete := True;
     LProfileVerified := False;
     for LProcess in LProcesses do
     begin
-      LArray.AddElement(TDAILauncherProcesses.ProcessJson(LProcess, FExecutable));
+      LEndpoint := FindBrokerEndpoint(LInstances, LProcess);
+      LProcessInfo := TDAILauncherProcesses.ProcessJson(LProcess, FExecutable);
+      LArray.AddElement(LProcessInfo);
       if not LProcess.Verified then
         LComplete := False;
-      if TDAILauncherProcesses.SameExecutable(LProcess.Executable, FExecutable) then
+      if MatchesRegisteredIDE(LProcess, LEndpoint) then
+      begin
         LIDEIsRunning := True;
-      if (LProcess.ProcessId = FStartedProcess.ProcessId) and (LProcess.CreationTime = FStartedProcess.CreationTime) then
-        LProfileVerified := True;
+        if MatchesProfile(LEndpoint) or ((LProcess.ProcessId = FStartedProcess.ProcessId) and
+          (LProcess.CreationTime = FStartedProcess.CreationTime)) then
+          LProfileVerified := True;
+      end
+      else
+      begin
+        LProcessInfo.RemovePair('matches_registered_ide').Free;
+        LProcessInfo.AddPair('matches_registered_ide', TJSONBool.Create(False));
+      end;
+      if Assigned(LEndpoint) then
+      begin
+        LProcessInfo.AddPair('registry_key', LEndpoint.GetValue<string>('registry_key', ''));
+        LProcessInfo.AddPair('instance_id', LEndpoint.GetValue<string>('instance_id', ''));
+      end;
     end;
     LIDE := TDAILauncherProcesses.FileInfo(FExecutable);
-    Result.AddPair('registered_ide', LIDE);
+    LStatus.AddPair('registered_ide', LIDE);
     LIDE.AddPair('executable', FExecutable);
     LIDE.AddPair('exists', TJSONBool.Create(TFile.Exists(FExecutable)));
     LIDE.AddPair('profile', FProfile);
+    if FRegistryKey <> '' then
+      LIDE.AddPair('registry_key', FRegistryKey);
     LIDE.AddPair('running_profile_verified', TJSONBool.Create(LProfileVerified));
-    Result.AddPair('helper_version', CDAIVersion);
-    Result.AddPair('registered_dai_version', FRegisteredVersion);
-    Result.AddPair('registered_ide_running', TJSONBool.Create(LIDEIsRunning));
-    Result.AddPair('ide_running', TJSONBool.Create(Length(LProcesses) > 0));
-    Result.AddPair('enumeration_complete', TJSONBool.Create(LComplete));
-    Result.AddPair('dai', ProbeDAI(LProcesses));
-  except
-    Result.Free;
-    raise;
+    LStatus.AddPair('helper_version', CDAIVersion);
+    LStatus.AddPair('registered_dai_version', FRegisteredVersion);
+    LStatus.AddPair('registered_ide_running', TJSONBool.Create(LIDEIsRunning));
+    LStatus.AddPair('ide_running', TJSONBool.Create(Length(LProcesses) > 0));
+    LStatus.AddPair('enumeration_complete', TJSONBool.Create(LComplete));
+    LDAI := ProbeBroker(LProcesses, LInstances);
+    if not Assigned(LDAI) then
+      LDAI := ProbeHTTP(LProcesses, LInstances);
+    LStatus.AddPair('dai', LDAI);
+    Result := LStatus;
+    LStatus := nil;
+  finally
+    LStatus.Free;
+    LInstances.Free;
   end;
 end;
 
@@ -418,7 +632,8 @@ var
   LProcess, LExisting: TDAIIDEProcess;
   LCount: Integer;
   LStartup: TStartupInfo;
-  LStatus, LDAI: TJSONObject;
+  LStatus, LDAI, LEndpoint: TJSONObject;
+  LInstances: TJSONArray;
   LStopwatch: TStopwatch;
 begin
   RequireLifecycleAllowed;
@@ -426,21 +641,27 @@ begin
   try
     LCount := 0;
     LProcess := Default(TDAIIDEProcess);
-    for LExisting in TDAILauncherProcesses.List do
-    begin
-      if not LExisting.Verified then
-        raise EInvalidOperation.Create('Eine laufende IDE kann nicht verifiziert werden. Kein zusätzlicher Prozess wird gestartet.');
-      if TDAILauncherProcesses.SameExecutable(LExisting.Executable, FExecutable) then
+    LInstances := ListBrokerInstances;
+    try
+      for LExisting in TDAILauncherProcesses.List do
       begin
-        Inc(LCount);
-        LProcess := LExisting;
+        if not LExisting.Verified then
+          raise EInvalidOperation.Create('Eine laufende IDE kann nicht verifiziert werden. Kein zusätzlicher Prozess wird gestartet.');
+        if MatchesRegisteredIDE(LExisting, FindBrokerEndpoint(LInstances, LExisting)) then
+        begin
+          Inc(LCount);
+          LProcess := LExisting;
+        end;
       end;
+      if LCount > 1 then
+        raise EInvalidOperation.Create('Mehrere Instanzen der registrierten IDE laufen. Über delphi_status eine konkrete Instanz auswählen.');
+      LEndpoint := FindBrokerEndpoint(LInstances, LProcess);
+      if (LCount > 0) and ((FProfile <> '') or (FPort = 0)) and not MatchesProfile(LEndpoint) and
+        ((FStartedProcess.ProcessId <> LProcess.ProcessId) or (FStartedProcess.CreationTime <> LProcess.CreationTime)) then
+        raise EInvalidOperation.Create('Das Profil einer bereits laufenden IDE ist nicht verifiziert. Instanz über delphi_status gezielt prüfen.');
+    finally
+      LInstances.Free;
     end;
-    if (LCount > 0) and (FProfile <> '') and
-      ((FStartedProcess.ProcessId <> LProcess.ProcessId) or (FStartedProcess.CreationTime <> LProcess.CreationTime)) then
-      raise EInvalidOperation.Create('Das Profil einer bereits laufenden IDE ist nicht verifiziert. Instanz über delphi_status gezielt prüfen.');
-    if LCount > 1 then
-      raise EInvalidOperation.Create('Mehrere Instanzen der registrierten IDE laufen. Über delphi_status eine konkrete Instanz auswählen.');
     LCreated := LCount = 0;
     if LCreated then
     begin
@@ -473,7 +694,7 @@ begin
         LStatus := Status;
         try
           LDAI := LStatus.GetValue<TJSONObject>('dai');
-          LReady := LDAI.GetValue<Boolean>('authenticated', False) and
+          LReady := LDAI.GetValue<Boolean>('authenticated', False) and LDAI.GetValue<Boolean>('matches_registered_ide', False) and
             (LDAI.GetValue<Int64>('process_id', 0) = LProcess.ProcessId);
         finally
           LStatus.Free;
@@ -519,6 +740,7 @@ var
   LHandle, LLock: THandle;
   LRequestedId, LWindowProcessId: Cardinal;
   LProcess, LExisting: TDAIIDEProcess;
+  LInstances: TJSONArray;
   LWindow: HWND;
 begin
   LMode := StringArgument(AArguments, 'mode', 'close');
@@ -544,16 +766,23 @@ begin
   RequireLifecycleAllowed;
   LProcess := Default(TDAIIDEProcess);
   LCount := 0;
-  for LExisting in TDAILauncherProcesses.List do
-  begin
-    if (LRequestedId = 0) and not LExisting.Verified then
-      raise EInvalidOperation.Create('Eine laufende IDE kann nicht verifiziert werden. Prozessende kann nicht bestätigt werden.');
-    if ((LRequestedId <> 0) and (LExisting.ProcessId = LRequestedId)) or
-      ((LRequestedId = 0) and TDAILauncherProcesses.SameExecutable(LExisting.Executable, FExecutable)) then
+  LInstances := nil;
+  if LRequestedId = 0 then
+    LInstances := ListBrokerInstances;
+  try
+    for LExisting in TDAILauncherProcesses.List do
     begin
-      Inc(LCount);
-      LProcess := LExisting;
+      if (LRequestedId = 0) and not LExisting.Verified then
+        raise EInvalidOperation.Create('Eine laufende IDE kann nicht verifiziert werden. Prozessende kann nicht bestätigt werden.');
+      if ((LRequestedId <> 0) and (LExisting.ProcessId = LRequestedId)) or
+        ((LRequestedId = 0) and MatchesRegisteredIDE(LExisting, FindBrokerEndpoint(LInstances, LExisting))) then
+      begin
+        Inc(LCount);
+        LProcess := LExisting;
+      end;
     end;
+  finally
+    LInstances.Free;
   end;
   if LCount > 1 then
     raise EInvalidOperation.Create('Mehrere IDE-Instanzen passen. process_id und creation_time aus delphi_status angeben.');

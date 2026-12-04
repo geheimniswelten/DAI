@@ -9,15 +9,18 @@ if ([string]::IsNullOrWhiteSpace($BdsRoot)) { $BdsRoot = 'C:\Program Files (x86)
 $projectRoot = Split-Path -Parent $PSScriptRoot
 $sourceDirectory = Join-Path $projectRoot 'Source'
 $sourcePath = Join-Path $sourceDirectory 'h5u.DAI.MCP.Tools.pas'
+$catalogPath = Join-Path $sourceDirectory 'h5u.DAI.MCP.Catalog.pas'
 $sourceText = [IO.File]::ReadAllText($sourcePath)
+$catalogText = [IO.File]::ReadAllText($catalogPath)
 $sourceHash = (Get-FileHash -LiteralPath $sourcePath -Algorithm SHA256).Hash
+$catalogHash = (Get-FileHash -LiteralPath $catalogPath -Algorithm SHA256).Hash
 $fixtureDirectory = Join-Path $PSScriptRoot 'ExpressionDispatchTests'
 $generatedDirectory = Join-Path $projectRoot 'Build\Tests-ExpressionDispatch-ProductionBranch'
 $utf8Bom = [Text.UTF8Encoding]::new($true)
 $crlf = "`r`n"
 $toolNames = @('debugger_cursor_expression', 'debugger_evaluate', 'debugger_modify', 'debugger_evaluation_status', 'debugger_expression_ui')
-function Extract-One([string]$pattern, [string]$description) {
-    $matchesFound = [regex]::Matches($sourceText, $pattern,
+function Extract-One([string]$pattern, [string]$description, [string]$content = $sourceText) {
+    $matchesFound = [regex]::Matches($content, $pattern,
         [Text.RegularExpressions.RegexOptions]::Singleline -bor [Text.RegularExpressions.RegexOptions]::Multiline)
     if ($matchesFound.Count -ne 1) { throw "Expected one production $description; found $($matchesFound.Count)." }
     return $matchesFound[0].Groups['body'].Value
@@ -27,7 +30,8 @@ function Extract-One([string]$pattern, [string]$description) {
 $helpers = @()
 foreach ($helperName in @('JsonObjectFromText', 'AddTool', 'StrictArgumentString', 'RequiredArgumentString',
     'StrictArgumentInteger', 'StrictArgumentBoolean', 'ArgumentUInt32', 'RequirePermission', 'RequireFileReadPermission', 'CursorFileContext', 'EvaluationArguments')) {
-    $helpers += Extract-One "(?<body>^(?:function|procedure) $helperName\(.*?^end;\r?\n)" $helperName
+    $helperSource = if ($helperName -in @('JsonObjectFromText', 'AddTool')) { $catalogText } else { $sourceText }
+    $helpers += Extract-One "(?<body>^(?:function|procedure) $helperName\(.*?^end;\r?\n)" $helperName $helperSource
 }
 $branches = @()
 foreach ($toolName in @('debugger_cursor_expression', 'debugger_evaluation_status', 'debugger_expression_ui')) {
@@ -37,7 +41,7 @@ $branches += Extract-One "(?<body>^  if SameText\(AName, 'debugger_evaluate'\) o
 $branchText = $branches -join $crlf
 $schemas = @()
 foreach ($toolName in $toolNames) {
-    $schemas += Extract-One "(?<body>^  AddTool\(\s*Result,\s*'$toolName',.*?\);\r?\n)" "$toolName schema"
+    $schemas += Extract-One "(?<body>^  AddTool\(\s*Result,\s*'$toolName',.*?\);\r?\n)" "$toolName schema" $catalogText
     if (-not $branchText.Contains("'$toolName'")) { throw "Actual dispatch does not expose $toolName." }
 }
 $callHeader = Extract-One '(?<body>^class function TDAIMCPTools\.CallTool\(.*?\r?\nvar\r?\n.*?)(?=\r?\nbegin\r?\n)' 'CallTool declarations'
@@ -89,7 +93,7 @@ foreach ($region in @($helpers) + @($branchText) + @($schemas)) {
 }
 New-Item -ItemType Directory -Force -Path $generatedDirectory | Out-Null
 [IO.File]::WriteAllText((Join-Path $generatedDirectory 'DAI.ExpressionDispatch.ProductionBranch.pas'), $generatedText, $utf8Bom)
-[IO.File]::WriteAllText((Join-Path $generatedDirectory 'production-source.sha256'), "$sourceHash  $sourcePath$crlf", $utf8Bom)
+[IO.File]::WriteAllText((Join-Path $generatedDirectory 'production-source.sha256'), "$sourceHash  $sourcePath$crlf$catalogHash  $catalogPath$crlf", $utf8Bom)
 $recordHashes = @{}
 foreach ($record in @(@('h5u.DAI.OTA.Evaluation.pas', 'TDAIEvaluationRequest', 'Evaluation'),
     @('h5u.DAI.OTA.ExpressionUI.pas', 'TDAIExpressionUIRequest', 'UI'))) {
@@ -141,7 +145,8 @@ foreach ($currentPlatform in $platforms) {
     }
     finally { $testProcess.Dispose() }
 }
-if ((Get-FileHash -LiteralPath $sourcePath -Algorithm SHA256).Hash -ne $sourceHash) { throw 'Production MCP changed during tests; rerun.' }
+if ((Get-FileHash -LiteralPath $sourcePath -Algorithm SHA256).Hash -ne $sourceHash -or
+        (Get-FileHash -LiteralPath $catalogPath -Algorithm SHA256).Hash -ne $catalogHash) { throw 'Production MCP changed during tests; rerun.' }
 foreach ($recordPath in $recordHashes.Keys) {
     if ((Get-FileHash -LiteralPath $recordPath -Algorithm SHA256).Hash -ne $recordHashes[$recordPath]) {
         throw "Production $recordPath changed during tests; rerun."

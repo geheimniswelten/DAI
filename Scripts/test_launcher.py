@@ -114,7 +114,7 @@ class FixtureLease:
 class Bridge:
     def __init__(self, executable: Path, ide: Path, endpoint: str,
                  fixture_environment: dict[str, str], token: str | None = TOKEN,
-                 profile: str = ""):
+                 profile: str = "", registry_key: str = ""):
         self.profile = profile
         environment = {**os.environ, **fixture_environment}
         if token is None:
@@ -125,6 +125,8 @@ class Bridge:
                    "--dai-version", VERSION]
         if profile:
             command.extend(["--ide-profile", profile])
+        if registry_key:
+            command.extend(["--ide-registry", registry_key])
         self.process = subprocess.Popen(command,
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
             encoding="utf-8", env=environment,
@@ -267,10 +269,11 @@ class TestEnvironment:
 
     def make_bridge(self, mode: str = "normal", port: int | None = None,
                     token: str | None = TOKEN, ide: Path | None = None,
-                    profile: str = "") -> Bridge:
+                    profile: str = "", registry_key: str = "") -> Bridge:
         endpoint_port = port if port is not None else free_port()
         bridge = Bridge(self.bridge, ide or self.ide,
-                        f"http://127.0.0.1:{endpoint_port}/mcp", self.environment(mode, port), token, profile)
+                        f"http://127.0.0.1:{endpoint_port}/mcp", self.environment(mode, port),
+                        token, profile, registry_key)
         self.bridges.append(bridge)
         bridge.initialize()
         return bridge
@@ -418,8 +421,11 @@ def run_offline(env: TestEnvironment) -> None:
     check_status(no_token.tool("delphi_status"), env)
     check(no_token.tool("delphi_stop", {"timeout_ms": 100})["outcome"] == "not_running",
           "OS launcher functions remain available without token")
-    profile_bridge = env.make_bridge(profile="DAI-Isolated-Launcher-Test")
-    check_status(profile_bridge.tool("delphi_status"), env, profile=profile_bridge.profile)
+    profile_registry = r"Software\Embarcadero\DAI-Isolated-Launcher-Test\37.0"
+    profile_bridge = env.make_bridge(profile="DAI-Isolated-Launcher-Test", registry_key=profile_registry)
+    profile_status = profile_bridge.tool("delphi_status")
+    check_status(profile_status, env, profile=profile_bridge.profile)
+    check(profile_status["registered_ide"]["registry_key"] == profile_registry, "Exact profile registry key retained")
     response = profile_bridge.tool_response("delphi_stop", {"timeout_ms": 100})
     check(response.get("error", {}).get("code") == -32602,
           "Profile selection requires explicit process identity for stop")
@@ -492,6 +498,7 @@ def run_online(env: TestEnvironment, legacy: bool = False) -> None:
     dai = status["dai"]
     check(dai["state"] == "active" and dai["http_reachable"] and dai["authenticated"], f"Authenticated endpoint: {dai}")
     check(dai["process_id"] == lease.pid and dai["matches_registered_ide"], "DAI listener belongs to fixture")
+    check(dai["transport"] == "http", "Legacy IDE-owned listener remains an HTTP fallback")
     check(dai["version"] == VERSION, "Active DAI version comes from discovery")
     if legacy:
         check((env.marker / f"legacy-initialize-{lease.pid}.txt").exists(), "Old DAI probed through initialize fallback")
@@ -698,7 +705,8 @@ def run_lifecycle_policy(env: TestEnvironment) -> None:
 def cli_validation(bridge: Path, ide: Path, fixture_environment: dict[str, str]) -> None:
     base = [str(bridge), "--launcher", "--url", "http://127.0.0.1:7331/mcp", "--ide", str(ide), "--dai-version", VERSION]
     for arguments, token in ((base, "invalid\r\nheader"),
-                             (base[:3] + ["http://localhost.evil:7331/mcp"] + base[4:], TOKEN)):
+                             (base[:3] + ["http://localhost.evil:7331/mcp"] + base[4:], TOKEN),
+                             (base + ["--ide-registry", r"HKEY_LOCAL_MACHINE\Software"], TOKEN)):
         environment = {**os.environ, **fixture_environment}
         if token is None:
             environment.pop("DAI_MCP_TOKEN", None)

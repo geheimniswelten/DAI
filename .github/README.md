@@ -10,9 +10,9 @@
 
   | Client                    | DAI connection    | Setup/Register |
   |---------------------------|-------------------|----------------|
-  | Codex App / CLI / IDE     | HTTP              | via DAI        |
+  | Codex App / CLI / IDE     | **STDIO**         | via DAI        |
   | Claude Code CLI / VS Code | HTTP              | via DAI        |
-  | Claude Desktop            | **STDIO**+Bridge  | via DAI        |
+  | Claude Desktop            | **STDIO**         | via DAI        |
   | Gemini CLI / Code Assist, VS-Code-AgentMode   | HTTP | via DAI |
   | Hermes                    | HTTP              | via DAI        |
   | LM Studio                 | HTTP              | via DAI        |
@@ -33,7 +33,7 @@
 
 **only Register**
 * copy the matching package from `Build/Win32/DAI???.bpl` or `Build/Win64/DAI???.bpl` (architecture of the IDE)
-* copy `DAI.McpBridge.exe` from the same output directory alongside the BPL (STDIO bridge and `dai_start`)
+* copy `DAI.McpBridge.exe` from the same output directory alongside the BPL (broker, STDIO bridge, and `dai_start`)
 * register the BPL in `HKCU\Software\Embarcadero\BDS\<IDE version>\Known Packages` or `Known Packages x64`
 * Delphi 11 / 12 / 13 use IDE registry versions `22.0` / `23.0` / `37.0`; only register Win64 when that IDE is installed
 
@@ -62,14 +62,14 @@
       | Reference sources | 3 | List Delphi, demo and user/shared GetIt paths; list and read reference files |
       | File lists and search | 4 | List project/directory files; search names and contents, including RegEx |
       | Search indexes and symbols | 5 | Create, update and delete local Delphi/ToolsAPI, GetIt, project and group indexes; search declarations and run read-only SQL queries |
-      | Files and editor | 8 | List loaded files even without editor tabs. Read, edit, write, open, activate, close and remove files from projects |
+      | Files and editor | 9 | List loaded files even without editor tabs. Read the active editor context. Read, edit, write, open, activate, close and remove files from projects |
       | Projects and project group | 7 | Create, open, activate, save and remove projects; read type/framework, active configuration/platform, package status, build context and index availability |
       | Unit and form creation | 2 | Create units and VCL form units |
       | Form designer | 11 | Open designer/form text; search, select, create and delete components; read/change properties; move, resize and change parents; list palette components |
       | Code Insight | 4 | Query provider status, symbol definitions, symbol help and diagnostics |
       | IDE AI status | 1 | List registered OTA AI providers and their enabled chat/instruction capabilities; no model request |
       | IDE status and control | 2 | Read status; control IDE windows and close the IDE |
-      | Windows and dialogs | 5 | Inspect windows and active dialogs; operate dialog buttons |
+      | Windows and dialogs | 8 | Inspect IDE and local application windows; invoke native buttons; send targeted or system-wide keyboard shortcuts |
       | Logs and messages | 4 | Read compiler/debugger logs; display messages, input dialogs and hints |
       | Project options | 4 | Read configurations, platforms and option values; set or remove values |
       | Project resources | 4 | Manage project resources such as additional EXE icons with `project_resources_list`, `project_resource_add`, `project_resource_update`, `project_resource_remove` |
@@ -83,7 +83,8 @@
       | Breakpoints | 3 | List, set, update and remove breakpoints |
       | Client and skill registration | 6 | Configure, inspect and remove MCP client connections and the Codex skill |
 
-      **98 DAI tools.** Indexes are built locally without AI calls, only on explicit request. Indexed sources may have changed; read the current source before using a result.
+      **102 IDE tools.** The broker adds `dai_instances_list`, `dai_target_tools`, and `dai_ide_start`.
+      Indexes are built locally without AI calls, only on explicit request. Indexed sources may have changed; read the current source before using a result.
 
       **Additional `dai_start` helper (3 tools):** `delphi_status`, `delphi_start`, `delphi_stop` check, start and normally close Delphi, even when DAI is unavailable. Force termination requires an explicit request.
 
@@ -111,14 +112,14 @@
       | Referenzquellen | 3 | Delphi-, Demo-, Benutzer-/globale GetIt-Pfade sowie Referenzdateien auflisten und lesen |
       | Dateilisten und Suche | 4 | Projekt-/Verzeichnisdateien auflisten; Namen und Inhalte suchen, auch mit RegEx |
       | Suchindizes und Symbole | 5 | Lokale Delphi-/ToolsAPI-, GetIt-, Projekt- und Gruppenindizes erstellen, aktualisieren und löschen; Deklarationen suchen und lesende SQL-Abfragen ausführen |
-      | Dateien und Editor | 8 | Geladene Dateien auch ohne Editor-Tab auflisten. Dateien lesen, bearbeiten, schreiben, öffnen, aktivieren, schließen und aus Projekten entfernen |
+      | Dateien und Editor | 9 | Geladene Dateien auch ohne Editor-Tab auflisten. Aktiven Editor-Kontext lesen. Dateien lesen, bearbeiten, schreiben, öffnen, aktivieren, schließen und aus Projekten entfernen |
       | Projekte und Projektgruppe | 7 | Projekte erstellen, öffnen, aktivieren, speichern und entfernen; Typ/Framework, aktive Config/Plattform, Package-Status, Buildkontext und Indexverfügbarkeit lesen |
       | Units und Formulare erstellen | 2 | Neue Units und VCL-Formular-Units erstellen |
       | Formdesigner | 11 | Designer/Formulartext öffnen; Komponenten suchen, auswählen, erstellen und löschen; Properties lesen/ändern; Position, Größe und Parent ändern; Komponentenpalette auslesen |
       | Code Insight | 4 | Providerstatus, Symboldefinitionen, Symbolhilfe und Diagnosen abfragen |
       | IDE-KI-Status | 1 | Registrierte OTA-KI-Provider und deren aktivierte Chat-/Instruction-Funktionen abfragen; kein Modellaufruf |
       | IDE-Status und Steuerung | 2 | Status abfragen; IDE-Fenster steuern und IDE schließen |
-      | Fenster und Dialoge | 5 | Fenster und aktive Dialoge untersuchen; Dialogbuttons bedienen |
+      | Fenster und Dialoge | 8 | IDE- und lokale Anwendungsfenster untersuchen; native Buttons bedienen; Tasten gezielt oder systemweit senden |
       | Logs und Meldungen | 4 | Compiler-/Debuggerlogs lesen; Meldungen, Eingabedialoge und Hinweise anzeigen |
       | Projektoptionen | 4 | Konfigurationen, Plattformen und Optionswerte lesen; Werte setzen oder entfernen |
       | Projektressourcen | 4 | Projektressourcen wie zusätzliche EXE-Icons verwalten mit `project_resources_list`, `project_resource_add`, `project_resource_update`, `project_resource_remove` |
@@ -132,7 +133,8 @@
       | Haltepunkte | 3 | Haltepunkte auflisten, setzen, aktualisieren und entfernen |
       | Client- und Skillregistrierung | 6 | MCP-Clientanbindungen und Codex-Skill einrichten, prüfen und entfernen |
 
-      **98 DAI-Werkzeuge.** Indizes werden lokal ohne KI-Aufruf und nur auf ausdrückliche Anforderung aufgebaut. Indizierte Quellen können inzwischen geändert sein; vor Verwendung den aktuellen Quelltext lesen.
+      **102 IDE-Werkzeuge.** Der Broker ergänzt `dai_instances_list`, `dai_target_tools` und `dai_ide_start`.
+      Indizes werden lokal ohne KI-Aufruf und nur auf ausdrückliche Anforderung aufgebaut. Indizierte Quellen können inzwischen geändert sein; vor Verwendung den aktuellen Quelltext lesen.
 
       **Zusätzlicher Starthelfer `dai_start` (3 Werkzeuge):** `delphi_status`, `delphi_start`, `delphi_stop` prüfen, starten und schließen Delphi regulär, auch bei unerreichbarem DAI. Hartes Beenden erfordert einen ausdrücklichen Auftrag.
 

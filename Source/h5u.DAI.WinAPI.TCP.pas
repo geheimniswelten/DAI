@@ -24,6 +24,8 @@ type
     function CanBindLoopback(const APort: Word): Boolean;
   end;
 
+function TryFindIPv4PeerProcess(const ASocket: NativeUInt; out AProcessId: Cardinal): Boolean;
+
 implementation
 
 uses
@@ -39,8 +41,12 @@ const
   CIPv4LoopbackNetworkOrder = $0100007F;
   CIPv4LoopbackHostOrder = $7F000001;
   CMaxProcessPathChars = 32768;
+  CLoadLibrarySearchSystem32 = $00000800;
   CProcessQueryLimitedInformation = $1000;
   CTcpTableOwnerPidListener = 3;
+  CTcpTableOwnerPidConnections = 4;
+  CTcpStateEstablished = 5;
+  CTcpStateLastAck = 10;
 
 type
   TMibTcpRowOwnerPid = record
@@ -178,22 +184,17 @@ begin
   end;
 end;
 
-class function TDAITCPListener.TryFindIPv4Owner(const APort: Word; out AOwner: TDAITCPListenerOwner): Boolean;
+function ReadIPv4Table(ATableClass: Integer; out ABuffer: TBytes; out ACount: DWORD): Boolean;
 var
-  LBuffer: TBytes;
-  LCount: DWORD;
+  LAttempt: Integer;
   LError: DWORD;
   LGetExtendedTcpTable: TGetExtendedTcpTable;
-  LIndex: DWORD;
   LModule: HMODULE;
-  LProcessPath: string;
   LRequiredSize: UInt64;
-  LRow: PMibTcpRowOwnerPid;
   LSize: DWORD;
 begin
   Result := False;
-  AOwner := Default(TDAITCPListenerOwner);
-  LModule := LoadLibrary('iphlpapi.dll');
+  LModule := LoadLibraryEx('iphlpapi.dll', 0, CLoadLibrarySearchSystem32);
   if LModule = 0 then
     Exit;
   try
@@ -202,43 +203,93 @@ begin
       Exit;
 
     LSize := 0;
-    LError := LGetExtendedTcpTable(nil, LSize, False, CAddressFamilyInet, CTcpTableOwnerPidListener, 0);
+    LError := LGetExtendedTcpTable(nil, LSize, False, CAddressFamilyInet, ATableClass, 0);
     if (LError <> ERROR_SUCCESS) and (LError <> CErrorInsufficientBuffer) then
       Exit;
-    if LSize < SizeOf(DWORD) then
-      Exit;
-
-    SetLength(LBuffer, LSize);
-    LError := LGetExtendedTcpTable(@LBuffer[0], LSize, False, CAddressFamilyInet, CTcpTableOwnerPidListener, 0);
+    for LAttempt := 1 to 3 do
+    begin
+      if (LSize < SizeOf(DWORD)) or (LSize > DWORD(MaxInt)) then
+        Exit;
+      SetLength(ABuffer, LSize);
+      LError := LGetExtendedTcpTable(@ABuffer[0], LSize, False, CAddressFamilyInet, ATableClass, 0);
+      if LError <> CErrorInsufficientBuffer then
+        Break;
+    end;
     if LError <> ERROR_SUCCESS then
       Exit;
-
-    LCount := PDWORD(@LBuffer[0])^;
-    LRequiredSize := UInt64(SizeOf(DWORD)) + UInt64(LCount) * UInt64(SizeOf(TMibTcpRowOwnerPid));
-    if LRequiredSize > UInt64(Length(LBuffer)) then
-      Exit;
-
-    if LCount = 0 then
-      Exit;
-
-    for LIndex := 0 to LCount - 1 do
-    begin
-      LRow := PMibTcpRowOwnerPid(NativeUInt(@LBuffer[0]) + SizeOf(DWORD) + NativeUInt(LIndex) * SizeOf(TMibTcpRowOwnerPid));
-      if (PortFromNetworkOrder(LRow.LocalPort) = APort) and IsRelevantLocalAddress(LRow.LocalAddress) then
-      begin
-        AOwner.ProcessId := LRow.OwningProcessId;
-        AOwner.IsCurrentProcess := AOwner.ProcessId = GetCurrentProcessId;
-        if TryGetProcessPath(AOwner.ProcessId, LProcessPath) then
-          AOwner.ProcessName := ExtractFileName(LProcessPath)
-        else if AOwner.IsCurrentProcess then
-          AOwner.ProcessName := ExtractFileName(ParamStr(0));
-        Result := True;
-        Exit;
-      end;
-    end;
+    ACount := PDWORD(@ABuffer[0])^;
+    LRequiredSize := UInt64(SizeOf(DWORD)) + UInt64(ACount) * UInt64(SizeOf(TMibTcpRowOwnerPid));
+    Result := (LRequiredSize <= UInt64(LSize)) and (LRequiredSize <= UInt64(Length(ABuffer)));
   finally
     FreeLibrary(LModule);
   end;
+end;
+
+function TcpRow(const ABuffer: TBytes; AIndex: DWORD): PMibTcpRowOwnerPid;
+begin
+  Result := PMibTcpRowOwnerPid(NativeUInt(@ABuffer[0]) + SizeOf(DWORD) + NativeUInt(AIndex) * SizeOf(TMibTcpRowOwnerPid));
+end;
+
+class function TDAITCPListener.TryFindIPv4Owner(const APort: Word; out AOwner: TDAITCPListenerOwner): Boolean;
+var
+  LBuffer: TBytes;
+  LCount, LIndex: DWORD;
+  LProcessPath: string;
+  LRow: PMibTcpRowOwnerPid;
+begin
+  Result := False;
+  AOwner := Default(TDAITCPListenerOwner);
+  if not ReadIPv4Table(CTcpTableOwnerPidListener, LBuffer, LCount) then
+    Exit;
+  for LIndex := 1 to LCount do
+  begin
+    LRow := TcpRow(LBuffer, LIndex - 1);
+    if (PortFromNetworkOrder(LRow.LocalPort) = APort) and IsRelevantLocalAddress(LRow.LocalAddress) then
+    begin
+      AOwner.ProcessId := LRow.OwningProcessId;
+      AOwner.IsCurrentProcess := AOwner.ProcessId = GetCurrentProcessId;
+      if TryGetProcessPath(AOwner.ProcessId, LProcessPath) then
+        AOwner.ProcessName := ExtractFileName(LProcessPath)
+      else if AOwner.IsCurrentProcess then
+        AOwner.ProcessName := ExtractFileName(ParamStr(0));
+      Exit(True);
+    end;
+  end;
+end;
+
+function TryFindIPv4PeerProcess(const ASocket: NativeUInt; out AProcessId: Cardinal): Boolean;
+var
+  LLocal, LRemote: TSockAddrIn;
+  LSize: Integer;
+  LBuffer: TBytes;
+  LCount, LIndex: DWORD;
+  LRow: PMibTcpRowOwnerPid;
+begin
+  Result := False;
+  AProcessId := 0;
+  LSize := SizeOf(LLocal);
+  if (getsockname(TSocket(ASocket), TSockAddr(LLocal), LSize) <> 0) or (LSize <> SizeOf(LLocal)) or (LLocal.sin_family <> AF_INET) then
+    Exit;
+  LSize := SizeOf(LRemote);
+  if (getpeername(TSocket(ASocket), TSockAddr(LRemote), LSize) <> 0) or (LSize <> SizeOf(LRemote)) or (LRemote.sin_family <> AF_INET) then
+    Exit;
+  if not ReadIPv4Table(CTcpTableOwnerPidConnections, LBuffer, LCount) then
+    Exit;
+
+  // The accepted server and client each have a row. Match the client's reversed four-tuple.
+  for LIndex := 1 to LCount do
+  begin
+    LRow := TcpRow(LBuffer, LIndex - 1);
+    if (LRow.State >= CTcpStateEstablished) and (LRow.State <= CTcpStateLastAck) and
+      (LRow.LocalAddress = LRemote.sin_addr.S_addr) and (Word(LRow.LocalPort) = LRemote.sin_port) and
+      (LRow.RemoteAddress = LLocal.sin_addr.S_addr) and (Word(LRow.RemotePort) = LLocal.sin_port) then
+    begin
+      if (LRow.OwningProcessId = 0) or ((AProcessId <> 0) and (AProcessId <> LRow.OwningProcessId)) then
+        Exit(False);
+      AProcessId := LRow.OwningProcessId;
+    end;
+  end;
+  Result := AProcessId <> 0;
 end;
 
 end.

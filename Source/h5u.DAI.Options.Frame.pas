@@ -24,14 +24,17 @@ type
     FAllowIDEStartStopCheckBox: TCheckBox;
     FLoadedAllowIDEStartStop: Boolean;
     FServerStatusMemo: TMemo;
+    FDAIActivationStatusPanel: TPanel;
     FStartServerButton: TButton;
     FStopServerButton: TButton;
     FLoggingCheckBox: TCheckBox;
     FUsageLogLink: TLinkLabel;
     FUseSharedConnectionSettingsCheckBox: TCheckBox;
+    FHTTPEnabledCheckBox: TCheckBox;
     FLoadingConnectionSettings: Boolean;
     FDisplayedSharedConnectionSettings: Boolean;
     FConnectionDraftAvailable: array[Boolean] of Boolean;
+    FConnectionHTTPDraft: array[Boolean] of Boolean;
     FConnectionPortDraft: array[Boolean] of string;
     FConnectionTokenDraft: array[Boolean] of string;
     FManualRegistrationLoaded: array[Boolean] of Boolean;
@@ -81,6 +84,8 @@ type
     procedure StatusMemoKeyDown(Sender: TObject; var Key: Word; Shift: TShiftState);
     procedure BuildControls;
     procedure RefreshServerStatus;
+    procedure UpdateServerStatusTimer;
+    procedure StopServerStatusTimer;
     procedure DisplayClientStatus(const AStatus: TJSONObject; const AResetPanels: Boolean = False);
     procedure BuildClientStatusPanels(var ATop: Integer);
     procedure UpdateClientStatusPanels(const AStatus: TJSONObject; const AReset: Boolean);
@@ -101,6 +106,7 @@ type
     procedure LoadConnectionSettings;
     procedure StoreSettings(const ARefreshRegistrationHealth: Boolean);
     procedure ConnectionSettingsScopeClicked(Sender: TObject);
+    procedure HTTPEnabledClicked(Sender: TObject);
     procedure StartServerClicked(Sender: TObject);
     procedure StopServerClicked(Sender: TObject);
     procedure GenerateTokenClicked(Sender: TObject);
@@ -126,6 +132,8 @@ type
     function PermissionContext(const AScope: TDAIPermissionScope): TDAIRequestContext;
     procedure DetachWheelHook;
     procedure WMNCDestroy(var Message: TWMNCDestroy); message WM_NCDESTROY;
+    procedure WMServerStatusTimer(var Message: TWMTimer); message WM_TIMER;
+    procedure CMShowingChanged(var Message: TMessage); message CM_SHOWINGCHANGED;
     function WheelScrollHost: TScrollingWinControl;
     procedure ScrollWheel(AWheelDelta: Integer);
     procedure WMOptionsWheel(var Message: TWMMouseWheel); message WM_DAI_OPTIONS_WHEEL;
@@ -191,6 +199,8 @@ type
   end;
 
 const
+  CServerStatusTimerID = $4441;
+  CServerStatusIntervalMs = 750;
   CRegistrationClients: array[0..9] of string = ('codex', 'claude-code', 'claude-desktop', 'eigent', 'gemini',
     'gemini-desktop', 'hermes', 'lm-studio', 'openclaw', 'manual');
   CRegistrationShortNames: array[0..9] of string = ('Co', 'CC', 'CD', 'Ei', 'GC', 'GD', 'He', 'LM', 'OC', 'M');
@@ -641,6 +651,7 @@ end;
 procedure TDAIOptionsFrame.CreateWnd;
 begin
   inherited;
+  UpdateServerStatusTimer;
   if GOptionsWheelShuttingDown or FWheelHookRegistered or (csDesigning in ComponentState) or (GetCurrentThreadId <> MainThreadID) then
     Exit;
   if GOptionsWheelHook = 0 then
@@ -648,6 +659,44 @@ begin
   FWheelHookRegistered := GOptionsWheelHook <> 0;
   if FWheelHookRegistered then
     Inc(GOptionsWheelWindows);
+end;
+
+procedure TDAIOptionsFrame.CMShowingChanged(var Message: TMessage);
+begin
+  inherited;
+  UpdateServerStatusTimer;
+end;
+
+procedure TDAIOptionsFrame.UpdateServerStatusTimer;
+begin
+  if GOptionsWheelShuttingDown or (csDesigning in ComponentState) or (csDestroying in ComponentState) or
+    not Showing or not Assigned(FServerStatusMemo) or not HandleAllocated then
+  begin
+    StopServerStatusTimer;
+    Exit;
+  end;
+  RefreshServerStatus;
+  SetTimer(Handle, CServerStatusTimerID, CServerStatusIntervalMs, nil);
+end;
+
+procedure TDAIOptionsFrame.StopServerStatusTimer;
+begin
+  if HandleAllocated then
+    KillTimer(Handle, CServerStatusTimerID);
+end;
+
+procedure TDAIOptionsFrame.WMServerStatusTimer(var Message: TWMTimer);
+begin
+  if Message.TimerID <> CServerStatusTimerID then
+  begin
+    inherited;
+    Exit;
+  end;
+  if GOptionsWheelShuttingDown or (csDestroying in ComponentState) or not Showing then
+    StopServerStatusTimer
+  else
+    RefreshServerStatus;
+  Message.Result := 0;
 end;
 
 procedure TDAIOptionsFrame.DetachWheelHook;
@@ -664,6 +713,7 @@ end;
 
 procedure TDAIOptionsFrame.DestroyWnd;
 begin
+  StopServerStatusTimer;
   DetachWheelHook;
   inherited;
 end;
@@ -671,12 +721,14 @@ end;
 procedure TDAIOptionsFrame.WMNCDestroy(var Message: TWMNCDestroy);
 begin
   // Parent HWND destruction and TWinControl.Destroy can bypass DestroyWnd.
+  StopServerStatusTimer;
   DetachWheelHook;
   inherited;
 end;
 
 destructor TDAIOptionsFrame.Destroy;
 begin
+  StopServerStatusTimer;
   DetachWheelHook;
   inherited;
 end;
@@ -956,6 +1008,17 @@ begin
     FClientStatusPanels[LIndex] := LPanel;
     SetRegistrationPanel(LPanel, rpsInactive, '');
   end;
+  FDAIActivationStatusPanel := TPanel.Create(Self);
+  FDAIActivationStatusPanel.Name := 'DAIActivationStatusPanel';
+  FDAIActivationStatusPanel.Parent := Self;
+  FDAIActivationStatusPanel.SetBounds(24 + Length(FClientStatusPanels) * 56 + 12, ATop, 60, 28);
+  FDAIActivationStatusPanel.Caption := CDAIName;
+  FDAIActivationStatusPanel.Font.Style := [fsBold];
+  FDAIActivationStatusPanel.ParentBackground := False;
+  FDAIActivationStatusPanel.StyleElements := [];
+  FDAIActivationStatusPanel.BevelOuter := bvRaised;
+  FDAIActivationStatusPanel.ShowHint := True;
+  SetRegistrationPanel(FDAIActivationStatusPanel, rpsInactive, '');
   Inc(ATop, 36);
 end;
 
@@ -1355,25 +1418,36 @@ begin
   FUseSharedConnectionSettingsCheckBox.SetBounds(24, LTop, 736, 36);
   FUseSharedConnectionSettingsCheckBox.WordWrap := True;
   FUseSharedConnectionSettingsCheckBox.Caption := DAIText(
-    'Port und Bearer-Token für alle Delphi-Versionen und Profile gemeinsam verwenden',
-    'Share the port and bearer token across all Delphi versions and profiles',
-    'Partager le port et le jeton Bearer entre toutes les versions et tous les profils Delphi',
-    'すべてのDelphiバージョンとプロファイルでポートとBearerトークンを共有する');
+    'Verbindungseinstellungen für alle Delphi-Versionen und Profile gemeinsam verwenden',
+    'Share connection settings across all Delphi versions and profiles',
+    'Partager les paramètres de connexion entre toutes les versions et tous les profils Delphi',
+    'すべてのDelphiバージョンとプロファイルで接続設定を共有する');
   FUseSharedConnectionSettingsCheckBox.Checked := True;
   FUseSharedConnectionSettingsCheckBox.Hint := DAIText(
-    'Standard: gemeinsame Verbindungseinstellungen für diesen Windows-Benutzer. Ohne Häkchen gelten Port und Bearer-Token nur für ' +
-      'diese Delphi-Version und dieses IDE-Profil. Andere DAI-Einstellungen bleiben IDE-spezifisch. Umschalten zeigt die vorhandenen ' +
-      'Werte; erst Speichern oder Registrieren übernimmt die Auswahl.',
-    'Default: shared connection settings for this Windows user. When unchecked, the port and bearer token apply only to this Delphi ' +
-      'version and IDE profile. Other DAI settings remain specific to the IDE. Switching previews existing values; saving or registering ' +
-      'applies the selection.',
-    'Par défaut : paramètres de connexion partagés pour cet utilisateur Windows. Sans cette option, le port et le jeton Bearer ' +
-      'concernent uniquement cette version de Delphi et ce profil IDE. Les autres paramètres DAI restent propres à l’IDE. Le changement ' +
-      'affiche les valeurs existantes ; l’enregistrement ou l’inscription applique la sélection.',
-    '既定では、このWindowsユーザーの接続設定を共有します。オフの場合、ポートとBearerトークンはこのDelphiバージョンとIDEプロファイルにのみ適用されます。他のDAI設定はIDEごとに保持されます。切り替えると既存の値を表示し、保存時または登録' +
-      '時に選択を適用します。');
+    'Standard: gemeinsame Verbindungseinstellungen für diesen Windows-Benutzer. Ohne Häkchen gelten HTTP-Aktivierung, Port und ' +
+      'Bearer-Token für diese Delphi-Version und dieses IDE-Profil. Speichern oder Registrieren übernimmt die Auswahl.',
+    'By default, this Windows user shares connection settings. Clear this option to set HTTP activation, port and bearer token ' +
+      'for this Delphi version and IDE profile. Save or register to apply the selected settings.',
+    'Par défaut, cet utilisateur Windows partage les paramètres de connexion. Décochez cette option pour régler l’activation HTTP, ' +
+      'le port et le jeton Bearer pour cette version de Delphi et ce profil IDE. Enregistrez ou inscrivez pour appliquer les paramètres.',
+    '既定では、このWindowsユーザーの接続設定を共有します。オフの場合、HTTPの有効化、ポート、BearerトークンはこのDelphiバージョンとIDEプロファイルに適用されます。保存または登録で設定を反映します。');
   FUseSharedConnectionSettingsCheckBox.ShowHint := True;
   FUseSharedConnectionSettingsCheckBox.OnClick := ConnectionSettingsScopeClicked;
+  Inc(LTop, 44);
+
+  FHTTPEnabledCheckBox := TCheckBox.Create(Self);
+  FHTTPEnabledCheckBox.Parent := Self;
+  FHTTPEnabledCheckBox.Name := 'DAIHTTPEnabledCheckBox';
+  FHTTPEnabledCheckBox.SetBounds(24, LTop, 736, 36);
+  FHTTPEnabledCheckBox.WordWrap := True;
+  FHTTPEnabledCheckBox.Caption := DAIText('HTTP-Endpunkt aktivieren', 'Enable HTTP endpoint', 'Activer le point d’accès HTTP', 'HTTPエンドポイントを有効にする');
+  FHTTPEnabledCheckBox.Hint := DAIText(
+    'Aktiviert für diesen Verbindungsbereich einen HTTP-Endpunkt auf dem lokalen Rechner. Lokale STDIO-Clients verbinden sich über den DAI-Broker.',
+    'Enables an HTTP endpoint on this computer for this connection scope. Local STDIO clients connect through the DAI broker.',
+    'Active un point d’accès HTTP sur cet ordinateur pour cette connexion. Les clients STDIO locaux se connectent via le broker DAI.',
+    'この接続範囲のHTTPエンドポイントをローカルコンピューターで有効にします。ローカルSTDIOクライアントはDAIブローカーを介して接続します。');
+  FHTTPEnabledCheckBox.ShowHint := True;
+  FHTTPEnabledCheckBox.OnClick := HTTPEnabledClicked;
   Inc(LTop, 44);
 
   NewLabel(Self, DAIText('Port', 'Port', 'Port', 'ポート'), 24, LTop + 4);
@@ -1460,10 +1534,10 @@ begin
   FStartServerButton.SetBounds(24, LTop, 160, 28);
   FStartServerButton.Caption := DAIText('Server starten', 'Start server', 'Démarrer le serveur', 'サーバーを開始');
   FStartServerButton.Hint := DAIText(
-    'Startet mit dem hier eingetragenen Port und Bearer-Token. „Speichern“ oder „Registrieren“ übernimmt die Werte dauerhaft.',
-    'Starts using the port and bearer token entered here. Saving or registering stores the values permanently.',
-    'Démarre avec le port et le jeton Bearer saisis ici. L’enregistrement ou l’inscription conserve ces valeurs.',
-    'ここに入力したポートとBearerトークンで開始します。保存または登録すると値が永続的に保存されます。');
+    'Verbindet diese IDE mit dem Broker. Bei aktiviertem HTTP verwendet der Endpunkt den eingetragenen Port und Bearer-Token.',
+    'Connects this IDE to the broker. When HTTP is enabled, the endpoint uses the entered port and bearer token.',
+    'Connecte cet EDI au broker. Lorsque HTTP est activé, le point d’accès utilise le port et le jeton Bearer saisis.',
+    'このIDEをブローカーに接続します。HTTPが有効な場合、入力したポートとBearerトークンを使用します。');
   FStartServerButton.ShowHint := True;
   FStartServerButton.OnClick := StartServerClicked;
 
@@ -1480,10 +1554,10 @@ begin
   FStopServerButton.OnClick := StopServerClicked;
   Inc(LTop, 36);
   with NewWrappedLabel(Self, DAIText(
-    'Starten/Stoppen wirkt sofort. „Speichern“ oder „Registrieren“ übernimmt Port und Token dauerhaft.',
-    'Starting or stopping takes effect immediately. Saving or registering stores the port and token permanently.',
-    'Le démarrage et l’arrêt sont immédiats. L’enregistrement ou l’inscription conserve le port et le jeton.',
-    '開始と停止は即座に反映されます。保存または登録するとポートとトークンが永続的に保存されます。'), 24, LTop, 760, 40) do
+    'Starten und Stoppen wirken sofort. „Speichern“ oder „Registrieren“ übernimmt die Verbindungseinstellungen dauerhaft.',
+    'Starting or stopping takes effect immediately. Saving or registering stores the connection settings.',
+    'Le démarrage et l’arrêt sont immédiats. L’enregistrement ou l’inscription conserve les paramètres de connexion.',
+    '開始と停止は即座に反映されます。保存または登録すると接続設定が保存されます。'), 24, LTop, 760, 40) do
     Font.Color := clGrayText;
   Inc(LTop, 48);
 
@@ -1658,27 +1732,30 @@ var
 begin
   if not ValidateContents then
     Exit;
-  try
-    LManager := TDAIPortReservations.Create;
+  if FHTTPEnabledCheckBox.Checked then
+  begin
     try
-      if LManager.Exists then
-        if LManager.ReservedByOther(PortReservationKey, StrToIntDef(Trim(FPortEdit.Text), 0)) then
-          raise EInvalidOperation.Create(DAIText(
-            'Dieser Port ist für einen anderen Benutzer oder Verbindungsbereich reserviert.',
-            'This port is reserved for another user or connection scope.',
-            'Ce port est réservé pour un autre utilisateur ou une autre connexion.',
-            'このポートは別のユーザーまたは接続範囲に予約されています。'));
-    finally
-      LManager.Free;
-    end;
-  except
-    on E: Exception do
-    begin
-      TaskMessageDlg('DAI', E.Message, mtError, [mbOK], 0);
-      Exit;
+      LManager := TDAIPortReservations.Create;
+      try
+        if LManager.Exists then
+          if LManager.ReservedByOther(PortReservationKey, StrToIntDef(Trim(FPortEdit.Text), 0)) then
+            raise EInvalidOperation.Create(DAIText(
+              'Dieser Port ist für einen anderen Benutzer oder Verbindungsbereich reserviert.',
+              'This port is reserved for another user or connection scope.',
+              'Ce port est réservé pour un autre utilisateur ou une autre connexion.',
+              'このポートは別のユーザーまたは接続範囲に予約されています。'));
+      finally
+        LManager.Free;
+      end;
+    except
+      on E: Exception do
+      begin
+        TaskMessageDlg('DAI', E.Message, mtError, [mbOK], 0);
+        Exit;
+      end;
     end;
   end;
-  if not TDAIRuntime.StartServer(StrToIntDef(Trim(FPortEdit.Text), 0), Trim(FTokenEdit.Text)) then
+  if not TDAIRuntime.StartServer(StrToIntDef(Trim(FPortEdit.Text), 0), Trim(FTokenEdit.Text), FHTTPEnabledCheckBox.Checked) then
     TaskMessageDlg('DAI', TDAIRuntime.LastServerError, mtInformation, [mbOK], 0);
   RefreshServerStatus;
   TDAIIDEToolbar.CheckRegistrations;
@@ -1694,6 +1771,8 @@ end;
 
 procedure TDAIOptionsFrame.GenerateTokenClicked(Sender: TObject);
 begin
+  if not FHTTPEnabledCheckBox.Checked then
+    Exit;
   FTokenEdit.Text := TDAISettings.Instance.GenerateToken;
   FTokenEdit.SetFocus;
   FTokenEdit.SelectAll;
@@ -1709,6 +1788,8 @@ var
   LManager: TDAIPortReservations;
   LActivePort, LChoice: Integer;
 begin
+  if not FHTTPEnabledCheckBox.Checked then
+    Exit;
   if FPortSetupSuggested or not TDAIPortReservations.IsWindowsServer then
     Exit;
   LManager := TDAIPortReservations.Create;
@@ -1755,14 +1836,29 @@ procedure TDAIOptionsFrame.RefreshPortReservationStatus;
 var
   LManager: TDAIPortReservations;
   LPorts, LMessage: string;
-  LAvailable, LAppAvailable, LWritable: Boolean;
+  LAvailable, LAppAvailable, LWritable, LHTTPEnabled: Boolean;
 begin
   if not Assigned(FPortReservationStatusMemo) or FLoadingConnectionSettings then
     Exit;
-  LAppAvailable := False;
-  LWritable := False;
+  LHTTPEnabled := FHTTPEnabledCheckBox.Checked;
+  FPortEdit.Enabled := LHTTPEnabled;
+  FTokenEdit.Enabled := LHTTPEnabled;
+  FPortSearchButton.Enabled := LHTTPEnabled;
+  FGenerateTokenButton.Enabled := LHTTPEnabled;
   FPortRangeAvailable := False;
   FPortReservationPath := '';
+  if not LHTTPEnabled then
+  begin
+    FPortReservationSetupButton.Enabled := False;
+    FPortReservationReserveButton.Enabled := False;
+    FPortReservationReleaseButton.Enabled := False;
+    FPortReservationBaseStatus := DAIText('Der HTTP-Endpunkt ist deaktiviert.', 'The HTTP endpoint is disabled.',
+      'Le point d’accès HTTP est désactivé.', 'HTTPエンドポイントは無効です。');
+    UpdatePortReservationText;
+    Exit;
+  end;
+  LAppAvailable := False;
+  LWritable := False;
   LManager := nil;
   try
     LManager := TDAIPortReservations.Create;
@@ -1852,6 +1948,14 @@ begin
   FPortReservationStatusMemo.Text := LText;
 end;
 
+procedure TDAIOptionsFrame.HTTPEnabledClicked(Sender: TObject);
+begin
+  if FLoadingConnectionSettings then
+    Exit;
+  FPortSearchMessage := '';
+  RefreshPortReservationStatus;
+end;
+
 procedure TDAIOptionsFrame.PortEditChanged(Sender: TObject);
 begin
   FPortSearchMessage := '';
@@ -1865,6 +1969,8 @@ var
   LSharedRange: Boolean;
   LCursor: TCursor;
 begin
+  if not FHTTPEnabledCheckBox.Checked then
+    Exit;
   LManager := nil;
   try
     LManager := TDAIPortReservations.Create;
@@ -1891,6 +1997,8 @@ procedure TDAIOptionsFrame.PortReservationSetupClicked(Sender: TObject);
 var
   LManager: TDAIPortReservations;
 begin
+  if not FHTTPEnabledCheckBox.Checked then
+    Exit;
   LManager := nil;
   try
     LManager := TDAIPortReservations.Create;
@@ -1908,6 +2016,8 @@ var
   LManager: TDAIPortReservations;
   LPort, LActivePort: Integer;
 begin
+  if not FHTTPEnabledCheckBox.Checked then
+    Exit;
   LManager := nil;
   try
     LManager := TDAIPortReservations.Create;
@@ -1939,6 +2049,8 @@ var
   LManager: TDAIPortReservations;
   LPort: Integer;
 begin
+  if not FHTTPEnabledCheckBox.Checked then
+    Exit;
   LPort := StrToIntDef(Trim(FPortEdit.Text), 0);
   if (LPort < 1024) or (LPort > 65535) then
     Exit;
@@ -2028,8 +2140,10 @@ begin
     FConnectionDraftAvailable[True] := False;
     FDisplayedSharedConnectionSettings := TDAISettings.Instance.UseSharedConnectionSettings;
     FUseSharedConnectionSettingsCheckBox.Checked := FDisplayedSharedConnectionSettings;
+    FHTTPEnabledCheckBox.Checked := TDAISettings.Instance.HTTPEnabled;
     FPortEdit.Text := IntToStr(TDAISettings.Instance.Port);
     FTokenEdit.Text := TDAISettings.Instance.Token;
+    FConnectionHTTPDraft[FDisplayedSharedConnectionSettings] := FHTTPEnabledCheckBox.Checked;
     FConnectionPortDraft[FDisplayedSharedConnectionSettings] := FPortEdit.Text;
     FConnectionTokenDraft[FDisplayedSharedConnectionSettings] := FTokenEdit.Text;
     FConnectionDraftAvailable[FDisplayedSharedConnectionSettings] := True;
@@ -2059,6 +2173,7 @@ begin
   if LShared = FDisplayedSharedConnectionSettings then
     Exit;
   FPortSearchMessage := '';
+  FConnectionHTTPDraft[FDisplayedSharedConnectionSettings] := FHTTPEnabledCheckBox.Checked;
   FConnectionPortDraft[FDisplayedSharedConnectionSettings] := FPortEdit.Text;
   FConnectionTokenDraft[FDisplayedSharedConnectionSettings] := FTokenEdit.Text;
   FManualRegistrationDraft[FDisplayedSharedConnectionSettings] := FManualClientRegistrationCheckBox.Checked;
@@ -2067,7 +2182,7 @@ begin
   try
     if not FConnectionDraftAvailable[LShared] then
     begin
-      if TDAISettings.Instance.ReadConnectionSettings(LShared, LPort, LToken) then
+      if TDAISettings.Instance.ReadConnectionSettings(LShared, LPort, LToken, FConnectionHTTPDraft[LShared]) then
       begin
         FConnectionPortDraft[LShared] := IntToStr(LPort);
         FConnectionTokenDraft[LShared] := LToken;
@@ -2083,10 +2198,11 @@ begin
       FManualClientsDraft[LShared] := FManualClientsLoaded[LShared];
       FConnectionDraftAvailable[LShared] := True;
     end;
-    FPortEdit.Text := FConnectionPortDraft[LShared];
-    FTokenEdit.Text := FConnectionTokenDraft[LShared];
     FLoadingConnectionSettings := True;
     try
+      FPortEdit.Text := FConnectionPortDraft[LShared];
+      FTokenEdit.Text := FConnectionTokenDraft[LShared];
+      FHTTPEnabledCheckBox.Checked := FConnectionHTTPDraft[LShared];
       FManualClientRegistrationCheckBox.Checked := FManualRegistrationDraft[LShared];
       LoadManualClientsDraft(FManualClientsDraft[LShared]);
       FDisplayedSharedConnectionSettings := LShared;
@@ -2098,6 +2214,7 @@ begin
     FLoadingConnectionSettings := True;
     try
       FUseSharedConnectionSettingsCheckBox.Checked := FDisplayedSharedConnectionSettings;
+      FHTTPEnabledCheckBox.Checked := FConnectionHTTPDraft[FDisplayedSharedConnectionSettings];
       FPortEdit.Text := FConnectionPortDraft[FDisplayedSharedConnectionSettings];
       FTokenEdit.Text := FConnectionTokenDraft[FDisplayedSharedConnectionSettings];
       FManualClientRegistrationCheckBox.Checked := FManualRegistrationDraft[FDisplayedSharedConnectionSettings];
@@ -2106,6 +2223,7 @@ begin
     finally
       FLoadingConnectionSettings := False;
     end;
+    RefreshPortReservationStatus;
     raise;
   end;
 end;
@@ -2270,34 +2388,61 @@ end;
 
 procedure TDAIOptionsFrame.RefreshServerStatus;
 var
-  LError: string;
+  LActive, LConnected: Boolean;
+  LError, LText: string;
+  LPort: Integer;
+  LState: TDAIRegistrationPanelState;
 begin
-  FStartServerButton.Enabled := not TDAIRuntime.ServerActive;
-  FStopServerButton.Enabled := TDAIRuntime.ServerActive;
-  if TDAIRuntime.ServerActive then
-    FServerStatusMemo.Text := Format(DAIText('Status: aktiv auf http://%s:%d%s', 'Status: active at http://%s:%d%s', 'État : actif sur http://%s:%d%s',
-      '状態: 稼働中 http://%s:%d%s'), [CDAIDefaultBindAddress, TDAIRuntime.ServerPort, CDAIMcpPath])
-  else
+  LActive := TDAIRuntime.ServerActive;
+  LConnected := TDAIRuntime.ServerConnected;
+  FStartServerButton.Enabled := not LActive;
+  FStopServerButton.Enabled := LActive;
+  LError := Trim(TDAIRuntime.LastServerError);
+  LState := rpsInactive;
+  if LActive then
   begin
-    LError := Trim(TDAIRuntime.LastServerError);
-    if LError = '' then
+    if LConnected then
     begin
-      if TDAISettings.Instance.Enabled then
-        FServerStatusMemo.Text := DAIText(
-          'Status: gestoppt; bereit zum Starten in dieser IDE.',
-          'Status: stopped; ready to start in this IDE.',
-          'État : arrêté ; prêt à démarrer dans cet IDE.',
-          '状態: 停止中。このIDEで開始できます。')
-      else
-        FServerStatusMemo.Text := DAIText(
-          'Status: gestoppt; automatischer Start deaktiviert.',
-          'Status: stopped; automatic startup disabled.',
-          'État : arrêté ; démarrage automatique désactivé.',
-          '状態: 停止中。自動起動は無効です。');
+      LState := rpsCurrent;
+      LText := DAIText('IDE am Broker angemeldet.', 'IDE connected to broker.', 'EDI connecté au broker.', 'IDEはブローカーに接続済みです。');
+      LPort := TDAIRuntime.ServerPort;
+      if LPort <> 0 then
+        LText := LText + sLineBreak + Format('HTTP http://%s:%d%s', [CDAIDefaultBindAddress, LPort, CDAIMcpPath])
+      else if TDAIRuntime.ServerHTTPRequested then
+      begin
+        LState := rpsWarning;
+        LText := LText + sLineBreak + DAIText(
+          'HTTP-Endpunkt noch nicht bestätigt.', 'HTTP endpoint not yet confirmed.', 'Point d’accès HTTP non confirmé.', 'HTTPエンドポイントは未確認です。');
+      end;
     end
     else
-      FServerStatusMemo.Text := DAIText('Status: nicht aktiv. ', 'Status: inactive. ', 'État : inactif. ', '状態: 稼働していません。') + LError;
+    begin
+      LState := rpsWarning;
+      LText := DAIText('Verbindung zum DAI-Broker wird wiederhergestellt.', 'Reconnecting to the DAI broker.',
+        'Reconnexion au broker DAI.', 'DAIブローカーに再接続しています。');
+    end;
+  end
+  else if TDAISettings.Instance.Enabled then
+    LText := DAIText(
+      'Status: gestoppt; bereit zum Starten in dieser IDE.',
+      'Status: stopped; ready to start in this IDE.',
+      'État : arrêté ; prêt à démarrer dans cet IDE.',
+      '状態: 停止中。このIDEで開始できます。')
+  else
+    LText := DAIText(
+      'Status: gestoppt; automatischer Start deaktiviert.',
+      'Status: stopped; automatic startup disabled.',
+      'État : arrêté ; démarrage automatique désactivé.',
+      '状態: 停止中。自動起動は無効です。');
+  if LError <> '' then
+  begin
+    LState := rpsError;
+    LText := LText + sLineBreak + LError;
   end;
+  if FServerStatusMemo.Text <> LText then
+    FServerStatusMemo.Text := LText;
+  SetRegistrationPanel(FDAIActivationStatusPanel, LState,
+    DAIText('DAI-Aktivierung', 'DAI activation', 'Activation de DAI', 'DAIの有効化') + sLineBreak + LText);
 end;
 
 procedure TDAIOptionsFrame.RefreshRegistrationStatus;
@@ -2530,23 +2675,27 @@ begin
   LToken := Trim(FTokenEdit.Text);
   if not TDAIRuntime.ValidateServerConfiguration(LPort, LToken, LError) then
     raise EArgumentException.Create(LError);
-  SuggestPortManagement(LPort);
-  LManager := TDAIPortReservations.Create;
-  try
-    if LManager.Exists then
-      if LManager.OwnPorts(PortReservationKey) <> '' then
-      begin
-        LActivePort := 0;
-        if TDAIRuntime.ServerActive then
-          LActivePort := TDAIRuntime.ServerPort;
-        LManager.Reserve(PortReservationKey, LPort, LActivePort, False);
-      end;
-  finally
-    LManager.Free;
+  if FHTTPEnabledCheckBox.Checked then
+  begin
+    SuggestPortManagement(LPort);
+    LManager := TDAIPortReservations.Create;
+    try
+      if LManager.Exists then
+        if LManager.OwnPorts(PortReservationKey) <> '' then
+        begin
+          LActivePort := 0;
+          if TDAIRuntime.ServerActive then
+            LActivePort := TDAIRuntime.ServerPort;
+          LManager.Reserve(PortReservationKey, LPort, LActivePort, False);
+        end;
+    finally
+      LManager.Free;
+    end;
   end;
   TDAISettings.Instance.Enabled := FServerEnabledCheckBox.Checked;
   TDAISettings.Instance.LogAccessPoints := FLoggingCheckBox.Checked;
   TDAISettings.Instance.UseSharedConnectionSettings := FUseSharedConnectionSettingsCheckBox.Checked;
+  TDAISettings.Instance.HTTPEnabled := FHTTPEnabledCheckBox.Checked;
   TDAISettings.Instance.Port := LPort;
   TDAISettings.Instance.Token := LToken;
   TDAISettings.Instance.CustomReadDirectories.Assign(FDirectoriesMemo.Lines);

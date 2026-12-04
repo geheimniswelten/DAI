@@ -11,6 +11,7 @@ uses
   h5u.DAI.OTA.Helpers,
   h5u.DAI.OTA.Projects,
   h5u.DAI.Permissions.Manager,
+  h5u.DAI.OTA.EditorContext,
   h5u.DAI.Settings,
   h5u.DAI.Types;
 
@@ -383,6 +384,76 @@ begin
   end;
 end;
 
+procedure CheckEditorContextPermissions;
+const
+  CForeignSource = 'C:\SyntheticDAITest\Denied\Unit1.pas';
+var
+  LRequest: TPermissionRequest;
+
+  procedure ExpectCall(const AJSON: string; const AAllowed, ARejected: Boolean; const APermissionCount: Integer);
+  var
+    LArgs, LResult: TJSONObject;
+    LRejected: Boolean;
+  begin
+    TDAIPermissionManager.Instance.Reset(True, AAllowed);
+    TDAIEditorContextService.ReadCalls := 0;
+    LArgs := TJSONObject.ParseJSONValue(AJSON) as TJSONObject;
+    try
+      LRejected := False;
+      try
+        LResult := DispatchProjectMutation('editor_context', LArgs, Context);
+        LResult.Free;
+      except
+        on E: EAbort do LRejected := True;
+        on E: EArgumentException do LRejected := True;
+      end;
+      Check(LRejected = ARejected, 'Editor context authorization or argument outcome');
+      Check(TDAIEditorContextService.ReadCalls = Ord(not ARejected), 'Rejected arguments or permission never reach the reader');
+      Check(Length(TDAIPermissionManager.Instance.Requests) = APermissionCount, 'Expected editor context permission count');
+      if not ARejected then
+        Check(TDAIEditorContextService.PermissionCountAtRead = APermissionCount, 'Any required permission precedes editor access');
+    finally
+      LArgs.Free;
+    end;
+  end;
+
+begin
+  TDAIEditorContextService.ActiveFile := CForeignSource;
+  ExpectCall('{"include_open_files":true}', False, False, 0);
+  Check(TDAIEditorContextService.ExpectedFile = '', 'Metadata does not authorize source bytes');
+  ExpectCall('{"include_selection":true}', False, True, 1);
+  ExpectCall('{"mode":"lines"}', True, False, 1);
+  LRequest := TDAIPermissionManager.Instance.Requests[0];
+  Check(LRequest.Category = pcProjectRead, 'Editor content requires the existing project read category');
+  Check(LRequest.Resource = CForeignSource, 'Permission is bound to the active file');
+  Check(LRequest.Context.ProjectKey = 'C:\SyntheticDAITest\Denied\Other.dproj', 'Active file selects its actual owning project');
+  Check(TDAIEditorContextService.ExpectedFile = CForeignSource, 'Reader gets the path whose permission was granted');
+  ExpectCall('{"mode":"enclosing","maximum_characters":0}', True, True, 0);
+  ExpectCall('{"mode":"adjacent_blocks","blocks_before":11}', True, True, 0);
+  ExpectCall('{"mode":"global","include_selection":true}', True, True, 0);
+  ExpectCall('{"include_selection":"true"}', True, True, 0);
+  TDAIEditorContextService.ActiveFile := 'C:\ExternalSource\OpenInEditor.pas';
+  TDAIEditorContextService.BeforeAccessCheck :=
+    procedure
+    begin
+      TDAIOTA.ActiveProjectOverride := 'C:\SyntheticDAITest\Denied\Other.dproj';
+    end;
+  try
+    ExpectCall('{"mode":"lines"}', True, True, 1);
+    Check(TDAIPermissionManager.Instance.Requests[0].Context.ProjectKey = Context.ProjectKey,
+      'The original permission request used the old project; it cannot authorize a new project context');
+  finally
+    TDAIEditorContextService.BeforeAccessCheck := nil;
+    TDAIOTA.ActiveProjectOverride := '';
+  end;
+  TDAIEditorContextService.ActiveFile := 'C:\Delphi\Source\System.pas';
+  ExpectCall('{"mode":"lines"}', False, False, 1);
+  Check(TDAIPermissionManager.Instance.Requests[0].Category = pcReferenceRead, 'Delphi source keeps its reference-read rule');
+  TDAIEditorContextService.ActiveFile := '';
+  ExpectCall('{"mode":"lines"}', False, False, 0);
+  Check(TDAIEditorContextService.ExpectedFile = '', 'An absent source editor supplies no authorizable source');
+end;
+
 const
   CExtensions: array[0..2] of string = ('.pas', '.dfm', '.dproj');
 var
@@ -398,6 +469,7 @@ begin
     CheckProjectOpenStatus;
     CheckFileEditArgumentTypes;
     CheckSourceReadPermissions;
+    CheckEditorContextPermissions;
     for LExtension in CExtensions do
       for LOpen := False to True do
         for LAllowed := False to True do

@@ -12,7 +12,7 @@ if ([string]::IsNullOrWhiteSpace($BdsRoot)) {
 }
 $projectRoot = Split-Path -Parent $PSScriptRoot
 $sourceDirectory = Join-Path $projectRoot 'Source'
-$toolsSource = Join-Path $sourceDirectory 'h5u.DAI.MCP.Tools.pas'
+$catalogSource = Join-Path $sourceDirectory 'h5u.DAI.MCP.Catalog.pas'
 $usageSource = Join-Path $sourceDirectory 'h5u.DAI.MCP.ToolUsage.pas'
 $platforms = if ($Platform -eq 'Both') { @('Win32', 'Win64') } else { @($Platform) }
 foreach ($currentPlatform in $platforms) {
@@ -37,7 +37,7 @@ foreach ($currentPlatform in $platforms) {
     if ($LASTEXITCODE -ne 0) {
         throw "Tool-Usage-Test fuer $currentPlatform konnte nicht kompiliert werden (Exitcode $LASTEXITCODE)."
     }
-    & (Join-Path $outputDirectory 'Test.ToolUsage.exe') $toolsSource $usageSource
+    & (Join-Path $outputDirectory 'Test.ToolUsage.exe') $catalogSource $usageSource
     if ($LASTEXITCODE -ne 0) {
         throw "Tool-Usage-Test fuer $currentPlatform fehlgeschlagen (Exitcode $LASTEXITCODE)."
     }

@@ -17,7 +17,7 @@ uses
   System.SysUtils;
 
 type
-  TDAIToolActivity = (taQuiet, taActive, taDirectory, taProjectContext, taProjectOpen);
+  TDAIToolActivity = (taQuiet, taActive, taDirectory, taProjectContext, taProjectOpen, taEditorContext);
 
   TDAIToolUsageDefinition = record
     Name: string;
@@ -27,7 +27,7 @@ type
 const
   // Keep this catalog explicit: an unrecognized client-supplied name must never become a persistent usage key.
   // Test.ToolUsage verifies exact coverage of the production ListTools catalog.
-  CToolUsageDefinitions: array[0..97] of TDAIToolUsageDefinition = (
+  CToolUsageDefinitions: array[0..101] of TDAIToolUsageDefinition = (
     (Name: 'breakpoint_remove'; Activity: taActive),
     (Name: 'breakpoint_set'; Activity: taActive),
     (Name: 'breakpoints_list'; Activity: taActive),
@@ -55,6 +55,7 @@ const
     (Name: 'debugger_threads_list'; Activity: taActive),
     (Name: 'debugger_windows_list'; Activity: taActive),
     (Name: 'directory_files_list'; Activity: taDirectory),
+    (Name: 'editor_context'; Activity: taEditorContext),
     (Name: 'file_activate'; Activity: taActive),
     (Name: 'file_close'; Activity: taActive),
     (Name: 'file_edit'; Activity: taActive),
@@ -123,15 +124,18 @@ const
     (Name: 'symbols_query'; Activity: taActive),
     (Name: 'symbols_search'; Activity: taActive),
     (Name: 'ui_balloon_hint'; Activity: taActive),
+    (Name: 'ui_control_click'; Activity: taActive),
     (Name: 'ui_input_box'; Activity: taActive),
     (Name: 'ui_message_box'; Activity: taActive),
+    (Name: 'ui_send_keys'; Activity: taActive),
+    (Name: 'ui_window_inspect'; Activity: taActive),
     (Name: 'unit_create'; Activity: taActive)
   );
 
 class function TDAIMCPToolUsage.TryClassify(const AName: string; const AArguments: TJSONObject; out ACanonicalName: string; out AShowsActivity: Boolean): Boolean;
 var
   LDefinition: TDAIToolUsageDefinition;
-  LValue: TJSONValue;
+  LMode, LValue: TJSONValue;
 begin
   ACanonicalName := '';
   AShowsActivity := False;
@@ -161,6 +165,17 @@ begin
               if AArguments.Count = 1 then
                 if LValue is TJSONString then
                   AShowsActivity := Trim(LValue.Value) = '';
+          end;
+        taEditorContext:
+          if Assigned(AArguments) then
+          begin
+            LMode := AArguments.GetValue('mode');
+            LValue := AArguments.GetValue('include_selection');
+            if LMode is TJSONString then
+              AShowsActivity := SameText(LMode.Value, 'lines') or SameText(LMode.Value, 'enclosing') or
+                SameText(LMode.Value, 'adjacent_blocks');
+            if LValue is TJSONBool then
+              AShowsActivity := AShowsActivity or TJSONBool(LValue).AsBoolean;
           end;
         taProjectContext:
           begin

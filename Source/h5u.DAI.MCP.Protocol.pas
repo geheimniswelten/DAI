@@ -16,6 +16,7 @@ implementation
 uses
   System.SysUtils,
   h5u.DAI.Consts,
+  h5u.DAI.MCP.Catalog,
   h5u.DAI.MCP.Tools,
   h5u.DAI.MCP.ToolUsage,
   h5u.DAI.Usage,
@@ -155,47 +156,6 @@ begin
     Result.ClientName := 'KI-Client';
 end;
 
-function BuildServerInstructions: string;
-begin
-  Result :=
-    'DAI (Delphi AI) steuert die aktuell geöffnete Delphi-IDE. Bei Anfragen zu Delphi oder zur Delphi-IDE die DAI-Werkzeuge berücksichtigen. ' +
-    'Projektspezifische Zusatzwerkzeuge mit project_tools_list entdecken und über project_tool_call aufrufen. ' +
-    'Schreibende Zusatzwerkzeuge erfordern zusätzlich Projektschreibrechte. ' +
-    'Die Hinweise der jeweiligen Erweiterung beachten. Diese Werkzeuge gehören zum ausgewählten geladenen Projekt. ' +
-    'Vor Änderungen an DPROJ, DPR, DPK, PAS, INC, SQL, DFM, FMX, GROUPPROJ, BDSGROUP und BPG immer DAI-Erreichbarkeit und geladenen IDE-Zustand prüfen, unabhängig vom Repository. ' +
-    'Andere Dateitypen wie CMD, PS1 oder TXT einbeziehen, wenn sie mit einem Delphi-Projekt zusammenhängen oder als in Delphi geladen bekannt sind. ' +
-    'Vor Skriptläufen die möglichen Schreibziele prüfen; können solche Dateien erzeugt, geändert, umbenannt oder gelöscht werden, vorab denselben IDE-Abgleich für die betroffenen Dateien durchführen. ' +
-    'Externe Skripte dürfen den Schutz geladener IDE-Puffer nicht umgehen. ' +
-    'Reine Windows-, Dateisystem- oder Skriptdiagnosen ohne solche Schreibaktionen erfordern keine vorsorgliche DAI-Abfrage; eine Delphi-Fehlermeldung allein ist kein Anlass. ' +
-    'ide_status, open_files_list und projects_list abgleichen; bei mehreren erreichbaren IDEs alle betroffenen Instanzen berücksichtigen. ' +
-    'Kein sichtbarer Editor-Tab bedeutet nicht ungeladen. Geladene Projektgruppen umfassen GROUPPROJ/BDSGROUP/BPG, ' +
-    'geladene Projekte ihre DPROJ sowie DPR/DPK, auch ohne Editor-Tab. Zu einem geladenen Formularmodul gehören PAS und DFM/FMX gemeinsam, in beide Richtungen. ' +
-    'Andere Projektmitglieder sind nicht allein wegen ihrer Projektzugehörigkeit geladen; Projektdateiliste und geladene Module unterscheiden. ' +
-    'Geladene Dateien ausschließlich über DAI/ToolsAPI im IDE-Zustand bearbeiten; ungespeicherte IDE-Puffer sind maßgeblich. ' +
-    'Geladene DPR/DPK bei Bedarf mit file_open im IDE-Codeeditor öffnen und den aktuellen Puffer bearbeiten. ' +
-    'Vor Textänderungen den vollständigen aktuellen Inhalt mit file_read (interfaces_only: false, maximum_characters: 0) lesen. ' +
-    'Für kleine Änderungen file_edit mit expected_sha256 und eindeutigen old_text/new_text-Blöcken verwenden. ' +
-    'Ersetzungen gelten für dasselbe Original und dürfen sich nicht überschneiden; file_write bleibt für vollständigen Inhalt verfügbar. ' +
-    'Im IDE-Puffer werden nur Unterschiede Undo-fähig geändert; danach Inhalt und Speicherstatus prüfen. ' +
-    'Vorhandene Schlussleerzeilen erhalten; die Anzahl abschließender Zeilenumbrüche nur auf ausdrücklichen Auftrag ändern. ' +
-    'Hashkonflikte durch erneutes Lesen und Abgleichen lösen. ' +
-    'Vorhandene Benutzeränderungen nicht ungefragt speichern, verwerfen oder mit einer älteren Datenträgerdatei überschreiben. ' +
-    'DFM/FMX möglichst mit den nativen Designerwerkzeugen bearbeiten: form_component_create, form_component_delete, ' +
-    'form_component_set_property und form_component_move. Für unterstützte Operationen diese Werkzeuge bevorzugen. ' +
-    'Formulartext nur für dort nicht unterstützte Änderungen und ausschließlich im IDE-Textpuffer bearbeiten. ' +
-    'Projektoptionen mit project_options_read lesen und ausschließlich über project_option_set/project_option_remove ändern, nicht per DPROJ-XML. ' +
-    'form_show_as_text schaltet normalerweise den vorhandenen PAS-Editor-Tab auf DFM-/FMX-Text um; standardmäßig sind das keine getrennten Tabs. ' +
-    'Danach die gewünschte Formulartextdatei über den vollständigen Pfad erneut mit file_read lesen und den tatsächlichen Puffer prüfen. ' +
-    'Nicht annehmen, dass der bisher aktive Tab weiterhin PAS-Text enthält. Bei ungespeicherten PAS-Änderungen die Umschaltgrenzen beachten. ' +
-    'Geladene Dateien niemals zusätzlich direkt auf dem Datenträger ändern. Fehlender Textpuffer, fehlende OTA-Operation oder unerreichbares DAI ' +
-    'erlauben keinen Datenträger-Ausweichweg. Direkte Dateibearbeitung nur bei nachweislich geschlossener Datei oder beendeten betroffenen IDEs. ' +
-    'Bei unbekanntem Ladezustand erst klären und keine externe Schreibänderung ausführen; DAI offline bedeutet nicht IDE beendet. ' +
-    'Die IDE allein für diese Prüfung nicht ungefragt starten. Berechtigungen werden in der IDE nach Projekt und KI-Chat bzw. MCP-Sitzung abgefragt. ' +
-    'project_open liefert einen Auftrag mit request_id. Danach ausschließlich request_id im selben Chat bzw. derselben MCP-Sitzung übergeben, ' +
-    'bis finished=true. Ein Client-Timeout bricht den Wechsel nicht ab; nicht erneut starten. Native Speichern/Verwerfen/Abbrechen-Dialoge beachten. ' +
-    'Status und ide_windows_list benötigen keine IDE-Projektabfrage; die Phase closing allein beweist noch keinen Speicherdialog.';
-end;
-
 function BuildInitializationResult(const ARequestedVersion: string): TJSONObject;
 var
   LCapabilities: TJSONObject;
@@ -220,7 +180,7 @@ begin
   Result.AddPair('protocolVersion', LProtocolVersion);
   Result.AddPair('capabilities', LCapabilities);
   Result.AddPair('serverInfo', LServerInfo);
-  Result.AddPair('instructions', BuildServerInstructions);
+  Result.AddPair('instructions', TDAIMCPCatalog.ServerInstructions);
 end;
 
 function BuildDiscoveryResult: TJSONObject;
@@ -244,7 +204,7 @@ begin
   Result.AddPair('_meta', BuildServerMeta);
   Result.AddPair('supportedVersions', LVersions);
   Result.AddPair('capabilities', LCapabilities);
-  Result.AddPair('instructions', BuildServerInstructions);
+  Result.AddPair('instructions', TDAIMCPCatalog.ServerInstructions);
 end;
 
 class function TDAIMCPProtocol.HandleMessage(const AMessage: TJSONObject; const ATransportSessionId: string; out AHTTPStatus: Integer; const AClientName: string): TJSONObject;

@@ -1596,6 +1596,7 @@ var
   LAccessAgeMs: UInt64;
   LAccessShown: Boolean;
   LIDEPermissions, LProjectPermissions: string;
+  LPort: Integer;
 begin
   if not Assigned(FAction) or IDEMenuTracking then
     Exit;
@@ -1610,11 +1611,12 @@ begin
   if LActive then
   begin
     LCaption := DAIText('DAI aktiv', 'DAI active', 'DAI actif', 'DAI 稼働中');
-    LHint := Format(DAIText('DAI %s aktiv auf Port %d',
-      'DAI %s active on port %d',
-      'DAI %s actif sur le port %d',
-      'DAI %s はポート %d で稼働中です'), [CDAIVersion, TDAIRuntime.ServerPort]) + sLineBreak +
-      DAIText('Klicken zum Stoppen.', 'Click to stop.', 'Cliquez pour arrêter.', 'クリックして停止します。');
+    LHint := Format(DAIText('DAI %s am Broker angemeldet', 'DAI %s connected to broker', 'DAI %s connecté au broker',
+      'DAI %s はブローカーに接続済みです'), [CDAIVersion]);
+    LPort := TDAIRuntime.ServerPort;
+    if LPort <> 0 then
+      LHint := LHint + sLineBreak + Format('HTTP %s:%d', [CDAIDefaultBindAddress, LPort]);
+    LHint := LHint + sLineBreak + DAIText('Klicken zum Stoppen.', 'Click to stop.', 'Cliquez pour arrêter.', 'クリックして停止します。');
     LCommand := DAIText('Server &stoppen', '&Stop server', '&Arrêter le serveur', 'サーバーを停止');
     LImage := FImages[sgActive];
     if TDAIRuntime.TryGetMCPAccessAgeMs(LAccessAgeMs) then
@@ -1642,10 +1644,10 @@ begin
   else
   begin
     LCaption := DAIText('DAI inaktiv', 'DAI inactive', 'DAI inactif', 'DAI 停止中');
-    LHint := Format(DAIText('DAI %s inaktiv; kein aktiver Port. Gespeicherter Port: %d.',
-      'DAI %s inactive; no active port. Saved port: %d.',
-      'DAI %s inactif ; aucun port actif. Port enregistré : %d.',
-      'DAI %s は停止中です。アクティブなポートはありません。保存済みポート: %d。'), [CDAIVersion, TDAISettings.Instance.Port]) + sLineBreak +
+    LHint := Format(DAIText('DAI %s abgemeldet. Gespeicherter HTTP-Port %d.',
+      'DAI %s detached. Saved HTTP port %d.',
+      'DAI %s déconnecté. Port HTTP enregistré %d.',
+      'DAI %s は未接続です。保存済みHTTPポート %d。'), [CDAIVersion, TDAISettings.Instance.Port]) + sLineBreak +
       DAIText('Klicken zum Starten.', 'Click to start.', 'Cliquez pour démarrer.', 'クリックして起動します。');
     LCommand := DAIText('Server &starten', '&Start server', '&Démarrer le serveur', 'サーバーを起動');
     LImage := FImages[sgInactive];

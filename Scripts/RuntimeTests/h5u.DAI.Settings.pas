@@ -8,6 +8,7 @@ type
     class var FInstance: TDAISettings;
   public
     Enabled: Boolean;
+    HTTPEnabled: Boolean;
     Port: Integer;
     Token: string;
     class function Instance: TDAISettings; static;

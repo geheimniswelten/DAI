@@ -10,6 +10,7 @@ uses
 
 type
   EDAIClientConfigConflict = class(EInvalidOperation);
+  EDAIClientConfigFileError = class(EOSError);
 
   TDAIClientSafeFiles = class sealed
   public
@@ -25,11 +26,13 @@ implementation
 
 uses
   System.IOUtils,
-  Winapi.Windows;
+  Winapi.Windows,
+  h5u.DAI.Localization;
 
 const
   CMaxConfigBytes = 4 * 1024 * 1024;
   CSddlRevision = 1;
+  CErrorUnableToRemoveReplaced = 1175;
   CProtectedDaclSecurityInformation = $80000000;
   CUnprotectedDaclSecurityInformation = $20000000;
 
@@ -43,6 +46,20 @@ function ConvertSidToStringSidW(Sid: PSID; var StringSid: PWideChar): BOOL; stdc
 procedure Conflict(const AMessage: string);
 begin
   raise EDAIClientConfigConflict.Create(AMessage);
+end;
+
+procedure RaiseFileError(const AFileName: string; AErrorCode: DWORD);
+var
+  LError: EDAIClientConfigFileError;
+begin
+  LError := EDAIClientConfigFileError.CreateFmt(DAIText(
+    '%s: %s (Windows-Fehler %d).',
+    '%s: %s (Windows error %d).',
+    '%s : %s (erreur Windows %d).',
+    '%s: %s (Windows エラー %d)。'),
+    [ExtractFileName(AFileName), SysErrorMessage(AErrorCode).Trim, AErrorCode]);
+  LError.ErrorCode := AErrorCode;
+  raise LError;
 end;
 
 function UniqueSuffix: string;
@@ -72,10 +89,10 @@ begin
   LFile := CreateFile(PChar(AFileName), GENERIC_READ, FILE_SHARE_READ, nil, OPEN_EXISTING,
     FILE_FLAG_OPEN_REPARSE_POINT or FILE_FLAG_SEQUENTIAL_SCAN, 0);
   if LFile = INVALID_HANDLE_VALUE then
-    RaiseLastOSError;
+    RaiseFileError(AFileName, GetLastError);
   try
     if not GetFileInformationByHandle(LFile, LInfo) then
-      RaiseLastOSError;
+      RaiseFileError(AFileName, GetLastError);
     if (LInfo.dwFileAttributes and (FILE_ATTRIBUTE_DIRECTORY or FILE_ATTRIBUTE_REPARSE_POINT)) <> 0 then
       Conflict('Verknüpfte oder unpassende Konfigurationsdateien werden nicht bearbeitet.');
     if LInfo.nNumberOfLinks <> 1 then
@@ -86,7 +103,7 @@ begin
     if Length(Result) > 0 then
     begin
       if not ReadFile(LFile, Result[0], Length(Result), LRead, nil) then
-        RaiseLastOSError;
+        RaiseFileError(AFileName, GetLastError);
       if LRead <> DWORD(Length(Result)) then
         Conflict('Die Konfiguration konnte nicht vollständig gelesen werden.');
     end;
@@ -165,17 +182,17 @@ begin
     LAttributes.bInheritHandle := False;
     LFile := CreateFile(PChar(AFileName), GENERIC_WRITE, 0, @LAttributes, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, 0);
     if LFile = INVALID_HANDLE_VALUE then
-      RaiseLastOSError;
+      RaiseFileError(AFileName, GetLastError);
     try
       if Length(ABytes) > 0 then
       begin
         if not WriteFile(LFile, ABytes[0], Length(ABytes), LWritten, nil) then
-          RaiseLastOSError;
+          RaiseFileError(AFileName, GetLastError);
         if LWritten <> DWORD(Length(ABytes)) then
           Conflict('Die Konfiguration konnte nicht vollständig geschrieben werden.');
       end;
       if not FlushFileBuffers(LFile) then
-        RaiseLastOSError;
+        RaiseFileError(AFileName, GetLastError);
     finally
       CloseHandle(LFile);
     end;
@@ -195,19 +212,19 @@ begin
   LSize := 0;
   GetFileSecurity(PChar(ASourceFile), DACL_SECURITY_INFORMATION, nil, 0, LSize);
   if LSize = 0 then
-    RaiseLastOSError;
+    RaiseFileError(ASourceFile, GetLastError);
   SetLength(LDescriptor, LSize);
   if not GetFileSecurity(PChar(ASourceFile), DACL_SECURITY_INFORMATION, @LDescriptor[0], LSize, LSize) then
-    RaiseLastOSError;
+    RaiseFileError(ASourceFile, GetLastError);
   if not GetSecurityDescriptorControl(@LDescriptor[0], LControl, LRevision) then
-    RaiseLastOSError;
+    RaiseFileError(ASourceFile, GetLastError);
   LInformation := DACL_SECURITY_INFORMATION;
   if (LControl and SE_DACL_PROTECTED) <> 0 then
     LInformation := LInformation or CProtectedDaclSecurityInformation
   else
     LInformation := LInformation or CUnprotectedDaclSecurityInformation;
   if not SetFileSecurity(PChar(ATargetFile), LInformation, @LDescriptor[0]) then
-    RaiseLastOSError;
+    RaiseFileError(ATargetFile, GetLastError);
 end;
 
 class procedure TDAIClientSafeFiles.ValidatePath(const AFileName: string; ARequireWritable: Boolean);
@@ -260,6 +277,30 @@ begin
   Result := WriteTextWithBackup(AFileName, AText, ReadTextIfExists(AFileName), TFile.Exists(AFileName));
 end;
 
+procedure ReplaceCheckedFile(const AFileName, ATemp: string; const ABefore: TBytes);
+const
+  CMaxRetries = 6;
+  CRetryDelayMs = 50;
+var
+  LAttempt: Integer;
+  LError: DWORD;
+begin
+  for LAttempt := 0 to CMaxRetries do
+  begin
+    TDAIClientSafeFiles.ValidatePath(AFileName, True);
+    if not TFile.Exists(AFileName) or not BytesEqual(ABefore, ReadBytes(AFileName)) then
+      Conflict('Die Konfiguration wurde gleichzeitig geändert; bitte erneut versuchen.');
+    if ReplaceFile(PChar(AFileName), PChar(ATemp), nil, 0, nil, nil) then
+      Exit;
+    LError := GetLastError;
+    // ERROR_UNABLE_TO_REMOVE_REPLACED also leaves both files under their original names.
+    if (LAttempt = CMaxRetries) or
+      ((LError <> ERROR_SHARING_VIOLATION) and (LError <> ERROR_LOCK_VIOLATION) and (LError <> CErrorUnableToRemoveReplaced)) then
+      RaiseFileError(AFileName, LError);
+    Sleep(CRetryDelayMs);
+  end;
+end;
+
 class function TDAIClientSafeFiles.WriteTextWithBackup(const AFileName, AText, AExpectedText: string; AExpectedExists: Boolean): string;
 var
   LBefore: TBytes;
@@ -295,20 +336,24 @@ begin
       WritePrivateFile(LBackup, LBefore);
       PreserveDacl(AFileName, LTemp);
     end;
-    ValidatePath(AFileName, True);
-    if (LExisted <> TFile.Exists(AFileName)) or not BytesEqual(LBefore, ReadBytes(AFileName)) then
-      Conflict('Die Konfiguration wurde gleichzeitig geändert; bitte erneut versuchen.');
     if LExisted then
     begin
-      if not ReplaceFile(PChar(AFileName), PChar(LTemp), nil, 0, nil, nil) then
-        RaiseLastOSError;
+      ReplaceCheckedFile(AFileName, LTemp, LBefore);
       Result := LBackup;
     end
-    else if not MoveFileEx(PChar(LTemp), PChar(AFileName), MOVEFILE_WRITE_THROUGH) then
-      RaiseLastOSError;
-  finally
+    else
+    begin
+      ValidatePath(AFileName, True);
+      if TFile.Exists(AFileName) then
+        Conflict('Die Konfiguration wurde gleichzeitig geändert; bitte erneut versuchen.');
+      if not MoveFileEx(PChar(LTemp), PChar(AFileName), MOVEFILE_WRITE_THROUGH) then
+        RaiseFileError(AFileName, GetLastError);
+    end;
+  except
+    // A temporary file can still be in use. Keep the original error for the caller.
     if TFile.Exists(LTemp) then
-      TFile.Delete(LTemp);
+      Winapi.Windows.DeleteFile(PChar(LTemp));
+    raise;
   end;
 end;
 
@@ -336,7 +381,7 @@ begin
   if not BytesEqual(LBytes, ReadBytes(AFileName)) then
     Conflict('Die Konfiguration wurde gleichzeitig geändert; bitte erneut versuchen.');
   if not Winapi.Windows.DeleteFile(PChar(AFileName)) then
-    RaiseLastOSError;
+    RaiseFileError(AFileName, GetLastError);
 end;
 
 end.

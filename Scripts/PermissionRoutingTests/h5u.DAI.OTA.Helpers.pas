@@ -10,8 +10,10 @@ type
     class var FProjects: TArray<IOTAProject>;
   public
     class var ResolveCalls: Integer;
+    class var ActiveProjectOverride: string;
     class procedure Reset; static;
     class function ProjectByNameOrPath(const AName: string): IOTAProject; static;
+    class function ActiveProjectFileName: string; static;
     class function ProjectFileName(const AProject: IOTAProject): string; static;
     class function ProjectContainsFile(const AProject: IOTAProject; const AFile: string): Boolean; static;
     class function Projects: TArray<IOTAProject>; static;
@@ -61,6 +63,13 @@ begin
     if SameFile(AName, LProject.FileName) then
       Exit(LProject);
   Result := nil;
+end;
+
+class function TDAIOTA.ActiveProjectFileName: string;
+begin
+  if ActiveProjectOverride <> '' then
+    Exit(ActiveProjectOverride);
+  Result := ProjectFileName(ProjectByNameOrPath(''));
 end;
 
 class function TDAIOTA.ProjectFileName(const AProject: IOTAProject): string;

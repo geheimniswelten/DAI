@@ -59,8 +59,8 @@ end;
 
 function IsQuietDefault(const AName: string): Boolean;
 const
-  CQuietNames: array[0..16] of string = (
-    'clients_registration_status', 'code_insight_status', 'codex_registration_status', 'debugger_status',
+  CQuietNames: array[0..17] of string = (
+    'clients_registration_status', 'code_insight_status', 'codex_registration_status', 'debugger_status', 'editor_context',
     'ide_ai_status', 'project_index_status', 'directory_files_list', 'ide_status', 'open_files_list', 'package_is_installed', 'project_directory_files_list',
     'project_files_list', 'project_options_configurations', 'project_resources_list', 'projects_list', 'reference_files_list', 'reference_roots_list'
   );
@@ -73,7 +73,7 @@ begin
   Result := False;
 end;
 
-procedure CatalogChecks(const AToolsSource, AUsageSource: string);
+procedure CatalogChecks(const ACatalogSource, AUsageSource: string);
 var
   LActivity: Boolean;
   LCanonical, LName: string;
@@ -87,7 +87,7 @@ begin
   try
     LCatalog.Sorted := True;
     LDefinitions.Sorted := True;
-    LMatches := TRegEx.Matches(TFile.ReadAllText(AToolsSource), 'AddTool\(\s*Result,\s*''([^'']+)''');
+    LMatches := TRegEx.Matches(TFile.ReadAllText(ACatalogSource), 'AddTool\(\s*Result,\s*''([^'']+)''');
     for LMatch in LMatches do
     begin
       LName := LMatch.Groups[1].Value;
@@ -149,6 +149,11 @@ begin
   ExpectUsage('project_open', '{"request_id":""}', True);
   ExpectUsage('options_open', '{"request_id":"previous-request"}', True);
   ExpectUsage('debugger_evaluation_status', '{"request_id":"previous-request"}', True);
+  ExpectUsage('editor_context', '{"mode":"position","include_open_files":true}', False);
+  ExpectUsage('editor_context', '{"include_selection":true}', True);
+  ExpectUsage('editor_context', '{"mode":"lines"}', True);
+  ExpectUsage('editor_context', '{"mode":"enclosing"}', True);
+  ExpectUsage('editor_context', '{"mode":"adjacent_blocks","include_selection":false}', True);
   ExpectUsage('file_read', '{"file":"example.pas"}', True);
   ExpectUsage('project_options_read', '{}', True);
   ExpectUnknown('');
@@ -164,7 +169,7 @@ end;
 begin
   try
     if ParamCount <> 2 then
-      raise Exception.Create('Expected production Tools.pas and ToolUsage.pas paths.');
+      raise Exception.Create('Expected production Catalog.pas and ToolUsage.pas paths.');
     CatalogChecks(ParamStr(1), ParamStr(2));
     ArgumentChecks;
     Writeln('PASS: ', CheckCount, ' tool-usage checks');

@@ -1,4 +1,4 @@
-﻿unit h5u.DAI.MCP.Server;
+﻿unit h5u.DAI.Broker.IDE;
 
 interface
 
@@ -7,20 +7,24 @@ uses
   System.SysUtils;
 
 type
-  TDAIMCPServer = class
+  TDAIBrokerIDE = class
   private
     FActive: Boolean;
+    FHTTPEnabled: Boolean;
     FPort: Integer;
     FLastError: string;
     FDrainSucceeded: Boolean;
     FDeactivating: Boolean;
     FToken: string;
+    function GetPort: Integer;
+    procedure UpdateHTTP(const APort: Integer; const AToken: string; const AHTTPEnabled: Boolean);
   public
     class var CreatedCount, DestroyedCount, UnsafeDestroyedCount, StopCount: Integer;
     class var FailureMode: Integer;
     class var DefaultStartCount, ExplicitStartCount: Integer;
     class var LastAppliedPort: Integer;
     class var LastAppliedToken: string;
+    class var LastAppliedHTTPEnabled: Boolean;
     class var RaiseDefaultStart: Boolean;
     class var AccessTick: UInt64;
     class var OnStop, OnDestroy: TProc;
@@ -28,13 +32,15 @@ type
     destructor Destroy; override;
     class function ValidateConfiguration(const APort: Integer; const AToken: string; out AError: string): Boolean; static;
     function Start: Boolean; overload;
-    function Start(const APort: Integer; const AToken: string): Boolean; overload;
+    function Start(const APort: Integer; const AToken: string; const AHTTPEnabled: Boolean): Boolean; overload;
     function Stop: Boolean;
     function Active: Boolean;
+    function Connected: Boolean;
+    function HTTPRequested: Boolean;
     function ApplySettings: Boolean;
     function LastMCPAccessTick: UInt64;
     property LastError: string read FLastError;
-    property Port: Integer read FPort;
+    property Port: Integer read GetPort;
   end;
 
 implementation
@@ -43,13 +49,13 @@ uses
   DAI.Runtime.TestState,
   h5u.DAI.Settings;
 
-constructor TDAIMCPServer.Create;
+constructor TDAIBrokerIDE.Create;
 begin
   inherited;
   Inc(CreatedCount);
 end;
 
-destructor TDAIMCPServer.Destroy;
+destructor TDAIBrokerIDE.Destroy;
 begin
   if not FDrainSucceeded then
     Inc(UnsafeDestroyedCount);
@@ -60,28 +66,57 @@ begin
   inherited;
 end;
 
-class function TDAIMCPServer.ValidateConfiguration(const APort: Integer; const AToken: string; out AError: string): Boolean;
+class function TDAIBrokerIDE.ValidateConfiguration(const APort: Integer; const AToken: string; out AError: string): Boolean;
 begin
   AError := '';
   Result := (APort >= 1024) and (APort <= 65535) and (AToken <> '');
 end;
 
-function TDAIMCPServer.Active: Boolean;
+function TDAIBrokerIDE.Active: Boolean;
 begin
   Result := FActive;
 end;
 
-function TDAIMCPServer.LastMCPAccessTick: UInt64;
+function TDAIBrokerIDE.Connected: Boolean;
+begin
+  Result := FActive;
+end;
+
+function TDAIBrokerIDE.HTTPRequested: Boolean;
+begin
+  Result := FHTTPEnabled;
+end;
+
+function TDAIBrokerIDE.LastMCPAccessTick: UInt64;
 begin
   Result := AccessTick;
 end;
 
-function TDAIMCPServer.ApplySettings: Boolean;
+function TDAIBrokerIDE.GetPort: Integer;
 begin
-  Result := Start(7777, 'isolated-runtime-fixture');
+  if FHTTPEnabled then
+    Exit(FPort);
+  Result := 0;
 end;
 
-function TDAIMCPServer.Start: Boolean;
+procedure TDAIBrokerIDE.UpdateHTTP(const APort: Integer; const AToken: string; const AHTTPEnabled: Boolean);
+begin
+  FHTTPEnabled := AHTTPEnabled;
+  FPort := APort;
+  FToken := AToken;
+  LastAppliedPort := APort;
+  LastAppliedToken := AToken;
+  LastAppliedHTTPEnabled := AHTTPEnabled;
+end;
+
+function TDAIBrokerIDE.ApplySettings: Boolean;
+begin
+  if FActive then
+    UpdateHTTP(TDAISettings.Instance.Port, TDAISettings.Instance.Token, TDAISettings.Instance.HTTPEnabled);
+  Result := True;
+end;
+
+function TDAIBrokerIDE.Start: Boolean;
 begin
   Inc(DefaultStartCount);
   if RaiseDefaultStart then
@@ -96,10 +131,10 @@ begin
     FLastError := '';
     Exit(True);
   end;
-  Result := Start(TDAISettings.Instance.Port, TDAISettings.Instance.Token);
+  Result := Start(TDAISettings.Instance.Port, TDAISettings.Instance.Token, TDAISettings.Instance.HTTPEnabled);
 end;
 
-function TDAIMCPServer.Start(const APort: Integer; const AToken: string): Boolean;
+function TDAIBrokerIDE.Start(const APort: Integer; const AToken: string; const AHTTPEnabled: Boolean): Boolean;
 begin
   Inc(ExplicitStartCount);
   if FDeactivating then
@@ -109,7 +144,7 @@ begin
   end;
   if FActive then
   begin
-    Result := (FPort = APort) and (FToken = AToken);
+    Result := (FHTTPEnabled = AHTTPEnabled) and (not AHTTPEnabled or ((FPort = APort) and (FToken = AToken)));
     if Result then
       FLastError := ''
     else
@@ -119,15 +154,12 @@ begin
   FActive := True;
   AccessTick := 0;
   FDrainSucceeded := False;
-  FPort := APort;
-  FToken := AToken;
-  LastAppliedPort := APort;
-  LastAppliedToken := AToken;
+  UpdateHTTP(APort, AToken, AHTTPEnabled);
   FLastError := '';
   Result := True;
 end;
 
-function TDAIMCPServer.Stop: Boolean;
+function TDAIBrokerIDE.Stop: Boolean;
 begin
   Inc(StopCount);
   Events.Add('server-stop');
@@ -142,6 +174,7 @@ begin
     end;
     FDrainSucceeded := True;
     FActive := False;
+    FHTTPEnabled := False;
     FPort := 0;
     FToken := '';
     FLastError := '';

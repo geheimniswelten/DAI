@@ -13,16 +13,19 @@ if ([string]::IsNullOrWhiteSpace($BdsRoot)) {
 $projectRoot = Split-Path -Parent $PSScriptRoot
 $sourceDirectory = Join-Path $projectRoot 'Source'
 $sourcePath = Join-Path $sourceDirectory 'h5u.DAI.MCP.Tools.pas'
+$catalogPath = Join-Path $sourceDirectory 'h5u.DAI.MCP.Catalog.pas'
 $sourceText = [IO.File]::ReadAllText($sourcePath)
+$catalogText = [IO.File]::ReadAllText($catalogPath)
 $sourceHash = (Get-FileHash -LiteralPath $sourcePath -Algorithm SHA256).Hash
+$catalogHash = (Get-FileHash -LiteralPath $catalogPath -Algorithm SHA256).Hash
 $fixtureDirectory = Join-Path $PSScriptRoot 'SymbolsDispatchTests'
 $generatedDirectory = Join-Path $projectRoot 'Build\Tests-SymbolDispatch-ProductionBranch'
 $utf8Bom = [Text.UTF8Encoding]::new($true)
 $crlf = "`r`n"
 $toolNames = @('ide_ai_status', 'project_index_status', 'project_index_build', 'project_index_delete', 'symbols_search', 'symbols_query')
 
-function Extract-One([string]$pattern, [string]$description) {
-    $found = [regex]::Matches($sourceText, $pattern,
+function Extract-One([string]$pattern, [string]$description, [string]$content = $sourceText) {
+    $found = [regex]::Matches($content, $pattern,
         [Text.RegularExpressions.RegexOptions]::Singleline -bor [Text.RegularExpressions.RegexOptions]::Multiline)
     if ($found.Count -ne 1) {
         throw "Expected exactly one production $description; found $($found.Count)."
@@ -35,7 +38,8 @@ function Extract-One([string]$pattern, [string]$description) {
 $helpers = @()
 foreach ($helper in @('JsonObjectFromText', 'AddTool', 'StrictArgumentString', 'RequiredArgumentString',
         'ArgumentInteger', 'RequirePermission', 'RequireIndexAccess')) {
-    $helpers += Extract-One "(?<body>^(?:function|procedure) $helper\(.*?^end;\r\n)" $helper
+    $helperSource = if ($helper -in @('JsonObjectFromText', 'AddTool')) { $catalogText } else { $sourceText }
+    $helpers += Extract-One "(?<body>^(?:function|procedure) $helper\(.*?^end;\r\n)" $helper $helperSource
 }
 $branches = @()
 foreach ($tool in @('ide_ai_status', 'project_index_status')) {
@@ -44,7 +48,7 @@ foreach ($tool in @('ide_ai_status', 'project_index_status')) {
 $branches += Extract-One "(?<body>^  if SameText\(AName, 'project_index_build'\).*?^  end;\r\n)" 'shared index branch'
 $schemas = @()
 foreach ($tool in $toolNames) {
-    $schemas += Extract-One "(?<body>^  AddTool\(\s*Result,\s*'$tool',.*?\);\r\n)" "$tool schema"
+    $schemas += Extract-One "(?<body>^  AddTool\(\s*Result,\s*'$tool',.*?\);\r\n)" "$tool schema" $catalogText
 }
 $header = @'
 unit DAI.SymbolDispatch.ProductionBranch;
@@ -82,7 +86,7 @@ foreach ($region in @($helpers) + @($branches) + @($schemas)) {
 }
 New-Item -ItemType Directory -Force -Path $generatedDirectory | Out-Null
 [IO.File]::WriteAllText((Join-Path $generatedDirectory 'DAI.SymbolDispatch.ProductionBranch.pas'), $generatedText, $utf8Bom)
-[IO.File]::WriteAllText((Join-Path $generatedDirectory 'production-source.sha256'), "$sourceHash  $sourcePath$crlf", $utf8Bom)
+[IO.File]::WriteAllText((Join-Path $generatedDirectory 'production-source.sha256'), "$sourceHash  $sourcePath$crlf$catalogHash  $catalogPath$crlf", $utf8Bom)
 $resourceOutput = Join-Path $generatedDirectory 'dai-test-as-invoker.res'
 Push-Location -LiteralPath $fixtureDirectory
 try {
@@ -104,6 +108,7 @@ foreach ($currentPlatform in $platforms) {
     & (Join-Path $outputDirectory 'Test.SymbolDispatch.exe')
     if ($LASTEXITCODE -ne 0) { throw "Symbol dispatch test for $currentPlatform failed (exit code $LASTEXITCODE)." }
 }
-if ((Get-FileHash -LiteralPath $sourcePath -Algorithm SHA256).Hash -ne $sourceHash) {
+if ((Get-FileHash -LiteralPath $sourcePath -Algorithm SHA256).Hash -ne $sourceHash -or
+        (Get-FileHash -LiteralPath $catalogPath -Algorithm SHA256).Hash -ne $catalogHash) {
     throw 'Production source changed during the extracted-branch test; rerun against the new source.'
 }

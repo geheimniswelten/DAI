@@ -210,6 +210,8 @@ begin
     Check(LFirst.RegistryRoot = CIDE11Root, 'Fake Delphi 11 has an independent IDE root');
     Check(LFirst.UseSharedConnectionSettings, 'Fresh Delphi 11 uses shared credentials by default');
     Check(LFirst.Port = CDAIDefaultPort, 'Fresh shared port uses the product default');
+    Check(not LFirst.HTTPEnabled, 'Fresh shared HTTP listener is off');
+    Check(not LFirst.ReadHTTPEnabled(False), 'Fresh separate HTTP listener is off');
     LToken := LFirst.Token;
     Check(Trim(LToken) <> '', 'Fresh shared token is generated');
     CheckStoredPair(CSharedRoot, CDAIDefaultPort, LToken, 'First Load publishes a complete shared pair');
@@ -503,16 +505,23 @@ begin
   try
     LSecond := SettingsForIDE('37.0');
     try
+      LFirst.HTTPEnabled := True;
       LFirst.Port := 8611;
       LFirst.Token := 'synthetic-another-writer';
       LFirst.Save;
       LSecond.LogAccessPoints := True;
       LSecond.Save;
       CheckStoredPair(CSharedRoot, 8611, 'synthetic-another-writer', 'Unrelated stale-object save preserves newer common credentials');
+      Check(LSecond.HTTPEnabled and LSecond.ReadHTTPEnabled(True), 'Stale save adopts an explicit shared HTTP enable');
+      Check(not LSecond.ReadHTTPEnabled(False), 'Shared HTTP enable does not change the local scope');
+      LSecond.HTTPEnabled := False;
+      LSecond.Save;
+      Check(not LFirst.ReadHTTPEnabled(True), 'Explicit shared HTTP disable persists');
       SeedPair(CSharedRoot, 8612, 'synthetic-external-writer');
       LFirst.Enabled := False;
       LFirst.Save;
       CheckStoredPair(CSharedRoot, 8612, 'synthetic-external-writer', 'Repeated unrelated save also preserves external credentials');
+      Check(not LFirst.HTTPEnabled, 'A stale unrelated save cannot re-enable HTTP');
       LFirst.Port := 8613;
       LFirst.Token := 'synthetic-explicit-edit';
       LFirst.Save;
