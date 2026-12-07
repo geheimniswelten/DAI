@@ -33,53 +33,13 @@ function Get-PackageSnapshot {
     return $snapshot
 }
 
-function Assert-TargetBinary {
-    param([string]$Path, [string]$TargetPlatform, [bool]$IsPackage)
-
-    if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) {
-        throw "Build-Ausgabe fehlt: $Path"
-    }
-    $stream = [System.IO.File]::Open($Path, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read,
-                                   [System.IO.FileShare]::Read)
-    $reader = [System.IO.BinaryReader]::new($stream)
-    try {
-        if ($stream.Length -lt 64 -or $reader.ReadUInt16() -ne 0x5A4D) {
-            throw "Kein gültiges Windows-Binary: $Path"
-        }
-        $stream.Position = 0x3C
-        $peOffset = [long]$reader.ReadUInt32()
-        if ($peOffset -lt 64 -or $peOffset + 26 -gt $stream.Length) {
-            throw "Ungültiger PE-Header: $Path"
-        }
-        $stream.Position = $peOffset
-        if ($reader.ReadUInt32() -ne 0x00004550) {
-            throw "Ungültige PE-Signatur: $Path"
-        }
-        $machine = $reader.ReadUInt16()
-        $expectedMachine = if ($TargetPlatform -eq 'Win64') { 0x8664 } else { 0x014C }
-        $stream.Position = $peOffset + 22
-        $characteristics = $reader.ReadUInt16()
-        $magic = $reader.ReadUInt16()
-        $expectedMagic = if ($TargetPlatform -eq 'Win64') { 0x020B } else { 0x010B }
-        if ($machine -ne $expectedMachine -or $magic -ne $expectedMagic) {
-            throw "Build-Ausgabe hat die falsche Architektur für ${TargetPlatform}: $Path"
-        }
-        if (($IsPackage -and ($characteristics -band 0x2000) -eq 0) -or
-            (-not $IsPackage -and ($characteristics -band 0x2000) -ne 0)) {
-            throw "Build-Ausgabe hat den falschen DLL-/EXE-Typ: $Path"
-        }
-    }
-    finally {
-        $reader.Dispose()
-        $stream.Dispose()
-    }
-}
-
-$projectRoot = Split-Path -Parent $MyInvocation.MyCommand.Path
-$projectFile = Join-Path $projectRoot 'DAI.dproj'
-$bridgeProjectFile = Join-Path $projectRoot 'DAI.McpBridge.dproj'
-. (Join-Path $projectRoot 'Scripts\Build.Registration.ps1')
-. (Join-Path $projectRoot 'Scripts\Build.Output.ps1')
+$projectRoot = Split-Path -Parent $PSScriptRoot
+$projectDirectory = Join-Path $projectRoot 'Projects'
+$compileHelper = Join-Path $PSScriptRoot 'DelphiCompileHelper.exe'
+$projectFile = Join-Path $projectDirectory 'DAI.dproj'
+$bridgeProjectFile = Join-Path $projectDirectory 'DAI.McpBridge.dproj'
+. (Join-Path $PSScriptRoot 'Build.Registration.ps1')
+. (Join-Path $PSScriptRoot 'Build.Output.ps1')
 
 if (-not (Test-Path -LiteralPath $projectFile)) {
     throw "DAI.dproj wurde nicht gefunden: $projectFile"
@@ -108,17 +68,22 @@ else {
     if ([string]::IsNullOrWhiteSpace($BdsRoot)) {
         $BdsRoot = 'C:\Program Files (x86)\Embarcadero\Studio\37.0'
     }
-    if ($Register -or $Platform -eq 'IDE') {
-        $installation = Get-DelphiInstallation -BdsRoot $BdsRoot
-        if ($null -eq $installation) {
-            throw "Für BdsRoot '$BdsRoot' wurde keine registrierte Delphi-11/12/13-Installation gefunden. Verwende -DelphiVersion."
-        }
+    $installation = Get-DelphiInstallation -BdsRoot $BdsRoot
+    if ($null -eq $installation) {
+        throw "Für BdsRoot '$BdsRoot' wurde keine registrierte Delphi-11/12/13-Installation gefunden. Verwende -DelphiVersion."
     }
+    $BdsRoot = $installation.RootDir
 }
 
-$rsvars = Join-Path $BdsRoot 'bin\rsvars.bat'
-if (-not (Test-Path -LiteralPath $rsvars)) {
-    throw "rsvars.bat wurde nicht gefunden: $rsvars"
+# The helper selects the default installation for the requested Delphi version.
+$defaultInstallation = Get-DelphiInstallation -DelphiVersion $installation.DelphiVersion
+if ($defaultInstallation.RootDir -ine $BdsRoot) {
+    throw "DelphiCompileHelper kann für Delphi $($installation.DelphiVersion) nur die Standardinstallation auswählen: $($defaultInstallation.RootDir)"
+}
+$helperVersion = $installation.DelphiVersion
+if (-not $installation.App) { $helperVersion += ':x64' }
+if (-not (Test-Path -LiteralPath $compileHelper -PathType Leaf)) {
+    throw "DelphiCompileHelper.exe wurde nicht gefunden: $compileHelper"
 }
 
 [string[]]$idePlatforms = @(if ($null -ne $installation) { Get-IDEPlatforms -Installation $installation })
@@ -144,24 +109,16 @@ $packagesToRegister = @()
 
 foreach ($currentPlatform in $platforms) {
     Write-Host "Baue DAI: Configuration=$Configuration Platform=$currentPlatform"
-    $bridgeOutput = Join-Path $projectRoot "Build\$currentPlatform"
-    $previousPackages = Get-PackageSnapshot -Directory $bridgeOutput
+    $binaryOutput = Join-Path $projectRoot "Build\_$currentPlatform"
+    $previousPackages = Get-PackageSnapshot -Directory $binaryOutput
 
-    $command = @(
-        'call'
-        "`"$rsvars`""
-        '&&'
-        'msbuild'
-        "`"$projectFile`""
-        '/t:Build'
-        "/p:Config=$Configuration"
-        "/p:Platform=$currentPlatform"
-        '/nologo'
-        '/verbosity:minimal'
-    ) -join ' '
+    $buildArguments = @('-Build', $helperVersion, '-NoSyncEnvFiles', '-P', $currentPlatform,
+        '-C', $Configuration)
+    $sdkLibrary = Join-Path $BdsRoot "lib\$currentPlatform\release"
+    $packageArguments = $buildArguments + @($projectFile, "/p:DCC_UnitSearchPath=$sdkLibrary", '/verbosity:minimal')
 
     $buildLines = [System.Collections.Generic.List[string]]::new()
-    & $env:ComSpec /d /s /c $command | ForEach-Object {
+    & $compileHelper @packageArguments | ForEach-Object {
         $line = $_.ToString()
         $buildLines.Add($line)
         Write-Host $line
@@ -169,19 +126,19 @@ foreach ($currentPlatform in $platforms) {
     $buildExitCode = $LASTEXITCODE
     if ($buildExitCode -ne 0) {
         $failedOutput = Get-PackageOutputFailurePath -OutputLines $buildLines.ToArray() `
-            -ProjectRoot $projectRoot -OutputDirectory $bridgeOutput
+            -ProjectDirectory $projectDirectory -OutputDirectory $binaryOutput
         $renamedPackage = $null
         if ($failedOutput) {
             try {
-                $renamedPackage = Move-BlockedPackageOutput -Path $failedOutput -OutputDirectory $bridgeOutput
+                $renamedPackage = Move-BlockedPackageOutput -Path $failedOutput -OutputDirectory $binaryOutput
             }
             catch { Write-Warning "Blockierte BPL konnte nicht umbenannt werden: $($_.Exception.Message)" }
         }
         if ($renamedPackage) {
             # The moved package must not count as a successful fresh build.
-            $previousPackages = Get-PackageSnapshot -Directory $bridgeOutput
+            $previousPackages = Get-PackageSnapshot -Directory $binaryOutput
             Write-Host "Wiederhole den DAI-Build für $currentPlatform einmal."
-            & $env:ComSpec /d /s /c $command
+            & $compileHelper @packageArguments
             $buildExitCode = $LASTEXITCODE
         }
         if ($buildExitCode -ne 0) {
@@ -192,7 +149,7 @@ foreach ($currentPlatform in $platforms) {
 
     # LIBSUFFIX AUTO is resolved by the compiler. Accept only its current output,
     # never an older unsuffixed BPL or an unchanged build from another compiler.
-    $currentPackages = Get-PackageSnapshot -Directory $bridgeOutput
+    $currentPackages = Get-PackageSnapshot -Directory $binaryOutput
     $builtPackages = @($currentPackages.Keys | Where-Object {
         -not $previousPackages.ContainsKey($_) -or $previousPackages[$_] -ne $currentPackages[$_]
     })
@@ -203,29 +160,18 @@ foreach ($currentPlatform in $platforms) {
     Assert-TargetBinary -Path $packageFile -TargetPlatform $currentPlatform -IsPackage $true
 
     $bridgeDcu = Join-Path $projectRoot "Build\$currentPlatform-$Configuration-BridgeDcu"
-    $bridgeLibrary = Join-Path $BdsRoot "lib\$currentPlatform\release"
-    New-Item -ItemType Directory -Path $bridgeOutput, $bridgeDcu -Force | Out-Null
-    $bridgeCommand = @(
-        'call'
-        "`"$rsvars`""
-        '&&'
-        'msbuild'
-        "`"$bridgeProjectFile`""
-        '/t:Build'
-        "/p:Config=$Configuration"
-        "/p:Platform=$currentPlatform"
-        "/p:DCC_ExeOutput=`"$bridgeOutput`""
-        "/p:DCC_DcuOutput=`"$bridgeDcu`""
-        "/p:DCC_UnitSearchPath=`"$bridgeLibrary`""
-        '/nologo'
-        '/verbosity:minimal'
-    ) -join ' '
-    & $env:ComSpec /d /s /c $bridgeCommand
+    New-Item -ItemType Directory -Path $binaryOutput, $bridgeDcu -Force | Out-Null
+    # The helper runs in the project directory. Relative paths also avoid comma
+    # separators in MSBuild property values for checkouts such as this one.
+    $bridgeArguments = $buildArguments + @($bridgeProjectFile, "/p:DCC_ExeOutput=..\Build\_$currentPlatform",
+        "/p:DCC_DcuOutput=..\Build\$currentPlatform-$Configuration-BridgeDcu",
+        "/p:DCC_UnitSearchPath=$sdkLibrary", '/verbosity:minimal')
+    & $compileHelper @bridgeArguments
     if ($LASTEXITCODE -ne 0) {
         throw "Der Delphi-MCP-Bridge-Build für $currentPlatform ist mit Exitcode $LASTEXITCODE fehlgeschlagen."
     }
 
-    Assert-TargetBinary -Path (Join-Path $bridgeOutput 'DAI.McpBridge.exe') -TargetPlatform $currentPlatform -IsPackage $false
+    Assert-TargetBinary -Path (Join-Path $binaryOutput 'DAI.McpBridge.exe') -TargetPlatform $currentPlatform -IsPackage $false
     Write-Host "Package $([System.IO.Path]::GetFileName($packageFile)) und Bridge als $currentPlatform geprüft."
     $packagesToRegister += [pscustomobject]@{ Path = $packageFile; Platform = $currentPlatform }
 }
@@ -234,7 +180,7 @@ if ($Register) {
     # No registry writes until all requested packages and bridges passed validation.
     foreach ($package in $packagesToRegister) {
         Register-DAIPackage -PackageFile $package.Path -TargetPlatform $package.Platform `
-            -BdsVersion $installation.BdsVersion -ProjectRoot $projectRoot
+            -DelphiVersion $installation.DelphiVersion -ProjectRoot $projectRoot -CompileHelper $compileHelper
     }
     Write-Host 'DAI wurde für den aktuellen Benutzer registriert. Die jeweilige IDE zum Laden des Packages neu starten.'
 }

@@ -1,0 +1,132 @@
+﻿package DAI;
+
+{$R *.res}
+{$IFDEF IMPLICITBUILDING This IFDEF should not be used by users}
+{$ALIGN 8}
+{$ASSERTIONS ON}
+{$BOOLEVAL OFF}
+{$DEBUGINFO OFF}
+{$EXTENDEDSYNTAX ON}
+{$IMPORTEDDATA ON}
+{$IOCHECKS ON}
+{$LOCALSYMBOLS ON}
+{$LONGSTRINGS ON}
+{$OPENSTRINGS ON}
+{$OPTIMIZATION OFF}
+{$OVERFLOWCHECKS ON}
+{$RANGECHECKS ON}
+{$REFERENCEINFO ON}
+{$SAFEDIVIDE OFF}
+{$STACKFRAMES ON}
+{$TYPEDADDRESS OFF}
+{$VARSTRINGCHECKS ON}
+{$WRITEABLECONST OFF}
+{$MINENUMSIZE 1}
+{$IMAGEBASE $400000}
+{$DEFINE DEBUG}
+{$ENDIF IMPLICITBUILDING}
+{$LIBSUFFIX AUTO}
+{$DESIGNONLY}
+{$IMPLICITBUILD OFF}
+
+requires
+  rtl,
+  vcl,
+  vclimg,
+  vclie,
+  xmlrtl,
+  designide,
+  IndySystem,
+  IndyCore,
+  IndyProtocols,
+  dbrtl,
+  FireDAC,
+  FireDACCommon,
+  FireDACCommonDriver,
+  FireDACSqliteDriver;
+
+contains
+  h5u.DAI.ProjectTools in '..\Source\h5u.DAI.ProjectTools.pas',
+  h5u.DAI.OTA.Threads in '..\Source\h5u.DAI.OTA.Threads.pas',
+  h5u.DAI.OTA.Stack in '..\Source\h5u.DAI.OTA.Stack.pas',
+  h5u.DAI.OTA.Messages in '..\Source\h5u.DAI.OTA.Messages.pas',
+  h5u.DAI.IDE.Control in '..\Source\h5u.DAI.IDE.Control.pas',
+  h5u.DAI.IDE.Toolbar in '..\Source\h5u.DAI.IDE.Toolbar.pas',
+  h5u.DAI.OTA.Designer in '..\Source\h5u.DAI.OTA.Designer.pas',
+  h5u.DAI.OTA.Palette in '..\Source\h5u.DAI.OTA.Palette.pas',
+  h5u.DAI.OTA.Debugger in '..\Source\h5u.DAI.OTA.Debugger.pas',
+  h5u.DAI.OTA.SourceBuffer in '..\Source\h5u.DAI.OTA.SourceBuffer.pas',
+  h5u.DAI.OTA.CursorExpression in '..\Source\h5u.DAI.OTA.CursorExpression.pas',
+  h5u.DAI.OTA.EditorContext in '..\Source\h5u.DAI.OTA.EditorContext.pas',
+  h5u.DAI.EditorContext.Blocks in '..\Source\h5u.DAI.EditorContext.Blocks.pas',
+  h5u.DAI.OTA.Evaluation in '..\Source\h5u.DAI.OTA.Evaluation.pas',
+  h5u.DAI.OTA.ExpressionUI in '..\Source\h5u.DAI.OTA.ExpressionUI.pas',
+  h5u.DAI.Source.Expression in '..\Source\h5u.DAI.Source.Expression.pas',
+  h5u.DAI.Clients.Registration in '..\Source\h5u.DAI.Clients.Registration.pas',
+  h5u.DAI.Clients.SafeFiles in '..\Source\h5u.DAI.Clients.SafeFiles.pas',
+  h5u.DAI.Clients.ConfigText in '..\Source\h5u.DAI.Clients.ConfigText.pas',
+  h5u.DAI.Codex.Registration in '..\Source\h5u.DAI.Codex.Registration.pas',
+  h5u.DAI.Bridge.Version in '..\Source\h5u.DAI.Bridge.Version.pas',
+  h5u.DAI.Consts in '..\Source\h5u.DAI.Consts.pas',
+  h5u.DAI.PortReservations in '..\Source\h5u.DAI.PortReservations.pas',
+  h5u.DAI.Localization in '..\Source\h5u.DAI.Localization.pas',
+  h5u.DAI.Usage in '..\Source\h5u.DAI.Usage.pas',
+  h5u.DAI.Symbols.Parser in '..\Source\h5u.DAI.Symbols.Parser.pas',
+  h5u.DAI.Symbols.Store in '..\Source\h5u.DAI.Symbols.Store.pas',
+  h5u.DAI.Symbols.Service in '..\Source\h5u.DAI.Symbols.Service.pas',
+  h5u.DAI.Symbols.Dialog in '..\Source\h5u.DAI.Symbols.Dialog.pas',
+  h5u.DAI.OTA.AI in '..\Source\h5u.DAI.OTA.AI.pas',
+  h5u.DAI.MCP.ToolUsage in '..\Source\h5u.DAI.MCP.ToolUsage.pas',
+  h5u.DAI.Registry.Editor in '..\Source\h5u.DAI.Registry.Editor.pas',
+  h5u.DAI.IDE.Notifier in '..\Source\h5u.DAI.IDE.Notifier.pas',
+  h5u.DAI.Log in '..\Source\h5u.DAI.Log.pas',
+  h5u.DAI.MCP.Protocol in '..\Source\h5u.DAI.MCP.Protocol.pas',
+  h5u.DAI.MCP.Instance in '..\Source\h5u.DAI.MCP.Instance.pas',
+  h5u.DAI.Broker.IDE in '..\Source\h5u.DAI.Broker.IDE.pas',
+  h5u.DAI.Broker.Pipe in '..\Source\h5u.DAI.Broker.Pipe.pas',
+  h5u.DAI.MCP.Catalog in '..\Source\h5u.DAI.MCP.Catalog.pas',
+  h5u.DAI.MCP.Sessions in '..\Source\h5u.DAI.MCP.Sessions.pas',
+  h5u.DAI.MCP.Tools in '..\Source\h5u.DAI.MCP.Tools.pas',
+  h5u.DAI.Options.Frame in '..\Source\h5u.DAI.Options.Frame.pas' {DAIOptionsFrame: TFrame},
+  h5u.DAI.Options.Page in '..\Source\h5u.DAI.Options.Page.pas',
+  h5u.DAI.Options.Search in '..\Source\h5u.DAI.Options.Search.pas',
+  h5u.DAI.Options.Navigation in '..\Source\h5u.DAI.Options.Navigation.pas',
+  h5u.DAI.OTA.Build in '..\Source\h5u.DAI.OTA.Build.pas',
+  h5u.DAI.OTA.CodeInsight in '..\Source\h5u.DAI.OTA.CodeInsight.pas',
+  h5u.DAI.OTA.Files in '..\Source\h5u.DAI.OTA.Files.pas',
+  h5u.DAI.OTA.Helpers in '..\Source\h5u.DAI.OTA.Helpers.pas',
+  h5u.DAI.OTA.LoadedFiles in '..\Source\h5u.DAI.OTA.LoadedFiles.pas',
+  h5u.DAI.OTA.Creators in '..\Source\h5u.DAI.OTA.Creators.pas',
+  h5u.DAI.OTA.ProjectOptions in '..\Source\h5u.DAI.OTA.ProjectOptions.pas',
+  h5u.DAI.OTA.ProjectResources in '..\Source\h5u.DAI.OTA.ProjectResources.pas',
+  h5u.DAI.OTA.ProjectResources.Live in '..\Source\h5u.DAI.OTA.ProjectResources.Live.pas',
+  h5u.DAI.OTA.ProjectSummary in '..\Source\h5u.DAI.OTA.ProjectSummary.pas',
+  h5u.DAI.OTA.PackageSummary in '..\Source\h5u.DAI.OTA.PackageSummary.pas',
+  h5u.DAI.OTA.Packages in '..\Source\h5u.DAI.OTA.Packages.pas',
+  h5u.DAI.OTA.Projects in '..\Source\h5u.DAI.OTA.Projects.pas',
+  h5u.DAI.OTA.ProjectOpen in '..\Source\h5u.DAI.OTA.ProjectOpen.pas',
+  h5u.DAI.OTA.Search in '..\Source\h5u.DAI.OTA.Search.pas',
+  h5u.DAI.Source.Regex in '..\Source\h5u.DAI.Source.Regex.pas',
+  h5u.DAI.Source.Search in '..\Source\h5u.DAI.Source.Search.pas',
+  h5u.DAI.Source.View in '..\Source\h5u.DAI.Source.View.pas',
+  h5u.DAI.Windows.Interaction in '..\Source\h5u.DAI.Windows.Interaction.pas',
+  h5u.DAI.Windows.Inspection in '..\Source\h5u.DAI.Windows.Inspection.pas',
+  h5u.DAI.Permissions.Dialog in '..\Source\h5u.DAI.Permissions.Dialog.pas',
+  h5u.DAI.Permissions.Manager in '..\Source\h5u.DAI.Permissions.Manager.pas',
+  h5u.DAI.Permissions.Store in '..\Source\h5u.DAI.Permissions.Store.pas',
+  h5u.DAI.Launcher.Processes in '..\Source\h5u.DAI.Launcher.Processes.pas',
+  h5u.DAI.Launcher in '..\Source\h5u.DAI.Launcher.pas',
+  h5u.DAI.Launcher.Protocol in '..\Source\h5u.DAI.Launcher.Protocol.pas',
+  h5u.DAI.Lifecycle.Policy in '..\Source\h5u.DAI.Lifecycle.Policy.pas',
+  h5u.DAI.Process in '..\Source\h5u.DAI.Process.pas',
+  h5u.DAI.Register in '..\Source\h5u.DAI.Register.pas',
+  h5u.DAI.Runtime in '..\Source\h5u.DAI.Runtime.pas',
+  h5u.DAI.Settings in '..\Source\h5u.DAI.Settings.pas',
+  h5u.DAI.Text.Changes in '..\Source\h5u.DAI.Text.Changes.pas',
+  h5u.DAI.Text.Encoding in '..\Source\h5u.DAI.Text.Encoding.pas',
+  h5u.DAI.Types in '..\Source\h5u.DAI.Types.pas',
+  h5u.DAI.UI in '..\Source\h5u.DAI.UI.pas',
+  h5u.DAI.WinAPI.TCP in '..\Source\h5u.DAI.WinAPI.TCP.pas',
+  h5u.DAI.Wizard in '..\Source\h5u.DAI.Wizard.pas';
+
+end.

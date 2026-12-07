@@ -1,5 +1,5 @@
-Build/
 .dai/
+Build/
 Win32/
 Win64/
 Work/
@@ -15,7 +15,7 @@ __pycache__/
 *.local
 *.identcache
 *.stat
-/*.dsk
-/*.dsv
-/*.res
-/*.~dsk
+*.dsk
+*.dsv
+*.res
+*.~dsk

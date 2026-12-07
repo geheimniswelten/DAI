@@ -3,7 +3,8 @@ param()
 
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
-. (Join-Path $PSScriptRoot 'Build.Output.ps1')
+$buildHelperDirectory = Join-Path (Split-Path -Parent $PSScriptRoot) 'BuildHelper'
+. (Join-Path $buildHelperDirectory 'Build.Output.ps1')
 
 # These files and locks are isolated fixtures; no loaded IDE package is touched.
 $fixtureRoot = Join-Path ([System.IO.Path]::GetTempPath()) ('DAI-BuildOutput-' + [guid]::NewGuid().ToString('N'))
@@ -26,20 +27,22 @@ function New-FixtureFile {
 }
 function Get-FailurePath {
     param([string[]]$Lines)
-    return Get-PackageOutputFailurePath -OutputLines $Lines -ProjectRoot $script:projectRoot -OutputDirectory $script:outputDirectory
+    return Get-PackageOutputFailurePath -OutputLines $Lines -ProjectDirectory $script:projectDirectory -OutputDirectory $script:outputDirectory
 }
 
 try {
     $projectRoot = Join-Path $fixtureRoot 'Project with spaces'
-    $outputDirectory = Join-Path $projectRoot 'Build\Win32'
+    $projectDirectory = Join-Path $projectRoot 'Projects'
+    $outputDirectory = Join-Path $projectRoot 'Build\_Win32'
     $packagePath = Join-Path $outputDirectory 'DAI370.bpl'
     $backupPath = "$packagePath.deleted"
     [System.IO.Directory]::CreateDirectory($outputDirectory) | Out-Null
+    [System.IO.Directory]::CreateDirectory($projectDirectory) | Out-Null
 
     $absoluteDiagnostic = "[dcc32 Fatal Error] F2039 Could not create output file '$packagePath'"
     Assert-Test ((Get-FailurePath @($absoluteDiagnostic)) -eq $packagePath) 'A quoted absolute F2039 target identifies the current output.'
-    Assert-Test ((Get-FailurePath @("DAI.dpk(124): error F2039: Ausgabedatei '.\Build\Win32\DAI370.bpl' kann nicht erstellt werden")) -eq $packagePath) 'A localized MSBuild diagnostic with a colon identifies the current output.'
-    Assert-Test ((Get-FailurePath @("F2039 Could not create output file '.\Build\Win32\DAI370.bpl'")) -eq $packagePath) 'A relative output target resolves against the project directory.'
+    Assert-Test ((Get-FailurePath @("DAI.dpk(124): error F2039: Ausgabedatei '..\Build\_Win32\DAI370.bpl' kann nicht erstellt werden")) -eq $packagePath) 'A localized MSBuild diagnostic with a colon identifies the current output.'
+    Assert-Test ((Get-FailurePath @("F2039 Could not create output file '..\Build\_Win32\DAI370.bpl'")) -eq $packagePath) 'A relative output target resolves against the project directory.'
     Assert-Test ((Get-FailurePath @('F2039 Could not create output file "DAI370.bpl"')) -eq $packagePath) 'A quoted bare filename resolves against the output directory.'
     Assert-Test ((Get-FailurePath @($absoluteDiagnostic, $absoluteDiagnostic)) -eq $packagePath) 'Repeated diagnostics for one target are unambiguous.'
     Assert-Test ($null -eq (Get-FailurePath @('E2003 Undeclared identifier: Broken'))) 'An ordinary compiler error does not trigger a fallback.'
@@ -50,8 +53,9 @@ try {
     Assert-Test ($null -eq (Get-FailurePath @("F2039 Could not create output file 'DAI.McpBridge.exe'"))) 'An executable is not renamed.'
     Assert-Test ($null -eq (Get-FailurePath @("F2039 Could not create output file '..\Other\DAI370.bpl'"))) 'A target outside the current output directory is rejected.'
     Assert-Test ($null -eq (Get-FailurePath @($absoluteDiagnostic, "F2039 Could not create output file 'DAI280.bpl'"))) 'Two distinct output targets are ambiguous.'
-    Assert-Test ($null -eq (Get-FailurePath @("F2039 Could not create output file '.\Build\Win32\Release\Bpl\DAI370.bpl'"))) 'An old Release output does not qualify for the shared-output fallback.'
-    Assert-Test ($null -eq (Get-FailurePath @("F2039 Could not create output file '.\Build\Win32\Debug\Bpl\DAI370.bpl'"))) 'An old Debug output does not qualify for the shared-output fallback.'
+    Assert-Test ($null -eq (Get-FailurePath @("F2039 Could not create output file '..\Build\Win32\Release\Bpl\DAI370.bpl'"))) 'An old Release output does not qualify for the shared-output fallback.'
+    Assert-Test ($null -eq (Get-FailurePath @("F2039 Could not create output file '..\Build\Win32\Debug\Bpl\DAI370.bpl'"))) 'An old Debug output does not qualify for the shared-output fallback.'
+    Assert-Test ($null -eq (Get-FailurePath @("F2039 Could not create output file '..\Build\Win32\DAI370.bpl'"))) 'A package in the previous shared output directory is not renamed.'
     Assert-Test ($null -eq (Get-FailurePath @())) 'No compiler output means no fallback.'
 
     Assert-Test ($null -eq (Move-BlockedPackageOutput -Path $packagePath -OutputDirectory $outputDirectory)) 'A missing package is not renamed.'
@@ -103,7 +107,7 @@ try {
     }
     finally { $nonrenameableLock.Dispose() }
 
-    foreach ($scriptPath in @((Join-Path $PSScriptRoot 'Build.Output.ps1'), $PSCommandPath)) {
+    foreach ($scriptPath in @((Join-Path $buildHelperDirectory 'Build.Output.ps1'), $PSCommandPath)) {
         $tokens = $null
         $parseErrors = $null
         [System.Management.Automation.Language.Parser]::ParseFile($scriptPath, [ref]$tokens, [ref]$parseErrors) | Out-Null

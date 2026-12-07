@@ -18,7 +18,7 @@ endlocal & exit /b 2
 for %%V in (11 12 13) do (
   echo.
   echo === Delphi %%V ===
-  powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File "%~dp0Build.ps1" -Configuration Release -Platform IDE -DelphiVersion %%V -Register -SkipMissing
+  powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File "%~dp0BuildHelper\Build.ps1" -Configuration Release -Platform IDE -DelphiVersion %%V -Register -SkipMissing
   if errorlevel 1 set "DAI_EXIT_CODE=1"
 )
 

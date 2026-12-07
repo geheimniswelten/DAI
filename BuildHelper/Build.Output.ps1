@@ -2,7 +2,7 @@
 Set-StrictMode -Version Latest
 
 function Get-PackageOutputFailurePath {
-    param([string[]]$OutputLines, [string]$ProjectRoot, [string]$OutputDirectory)
+    param([string[]]$OutputLines, [string]$ProjectDirectory, [string]$OutputDirectory)
 
     $directory = [System.IO.Path]::GetFullPath($OutputDirectory).TrimEnd('\', '/')
     $paths = @{}
@@ -21,7 +21,7 @@ function Get-PackageOutputFailurePath {
                 $path = [System.IO.Path]::GetFullPath((Join-Path $directory $reported))
             }
             else {
-                $path = [System.IO.Path]::GetFullPath((Join-Path $ProjectRoot $reported))
+                $path = [System.IO.Path]::GetFullPath((Join-Path $ProjectDirectory $reported))
             }
         }
         catch { continue }

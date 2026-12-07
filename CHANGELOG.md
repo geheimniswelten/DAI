@@ -1,5 +1,12 @@
 # Änderungsprotokoll
 
+## 1.2.40
+
+- EXE und BPL werden unter `Build/_Win32` und `Build/_Win64` ausgegeben. DCU- und DCP-Pfade behalten ihre bisherigen Namen.
+- Delphi-Projektgruppe, Package und Bridge liegen unter `Projects/`. Die Build-Ausgaben bleiben unter `Build/`.
+- Skripte und EXEs für Build und Release liegen unter `BuildHelper/`. Die DAI-Build-Skripte verwenden den mitgelieferten DelphiCompileHelper. Release-ZIPs öffnen den nativen DelphiRegisterHelper zur Auswahl der IDE-Architektur, Delphi-Version und des Profils.
+- Vor dem IDE- und MSBuild-Build gibt die Bridge ihre Ziel-EXE frei. Dabei beendet sie laufende Instanzen dieser EXE in der aktuellen Windows-Sitzung und verhindert den Neustart der alten EXE während des Builds.
+
 ## 1.2.39
 
 - Die Bridge zeigt mit `--help` die Hilfe und mit `--version` die Version.

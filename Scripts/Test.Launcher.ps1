@@ -75,11 +75,11 @@ foreach ($currentPlatform in $platforms) {
         # It exercises the productive policy code against isolated GUID keys;
         # the productive bridge contains no test switch or registry redirection.
         $testRegistryUnit = Join-Path $PSScriptRoot 'LauncherTests\DAI.Lifecycle.TestRegistry.pas'
-        $bridgeSource = [System.IO.File]::ReadAllText((Join-Path $projectRoot 'DAI.McpBridge.dpr'))
+        $bridgeSource = [System.IO.File]::ReadAllText((Join-Path $projectRoot 'Projects\DAI.McpBridge.dpr'))
         $bridgeSource = [regex]::Replace($bridgeSource, "(?m)^uses\r?$", {
             "uses`r`n  DAI.Lifecycle.TestRegistry in '" + $testRegistryUnit.Replace("'", "''") + "',"
         })
-        $bridgeSource = [regex]::Replace($bridgeSource, "in 'Source\\([^']+)'", {
+        $bridgeSource = [regex]::Replace($bridgeSource, "in '\.\.\\Source\\([^']+)'", {
             param($match)
             "in '" + (Join-Path $sourceDirectory $match.Groups[1].Value).Replace("'", "''") + "'"
         })

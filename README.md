@@ -137,7 +137,7 @@ laufen; Status erneut prüfen. Auch ohne Token funktionieren die lokalen Prozess
 Manueller Aufruf (der Client kommuniziert anschließend über STDIN/STDOUT):
 
 ```text
-DAI.McpBridge.exe --launcher --url http://127.0.0.1:7331/mcp --ide "C:\Program Files (x86)\Embarcadero\Studio\37.0\bin\bds.exe" --dai-version 1.2.39
+DAI.McpBridge.exe --launcher --url http://127.0.0.1:7331/mcp --ide "C:\Program Files (x86)\Embarcadero\Studio\37.0\bin\bds.exe" --dai-version 1.2.40
 ```
 
 Alle automatisch registrierten Starthelfer und die Angaben für die manuelle Registrierung enthalten mit `--dai-version` die DAI-Version der registrierenden IDE.
@@ -1363,13 +1363,13 @@ Objektbaum-Abfrage. DAI hält das Package ab dem ersten Debugger-Notifier oder e
 PowerShell:
 
 ```powershell
-.\Build.ps1 -Configuration Release -Platform Both
+.\BuildHelper\Build.ps1 -Configuration Release -Platform Both
 ```
 
-Mit explizitem BDS-Verzeichnis:
+Mit dem Verzeichnis der registrierten BDS-Standardinstallation:
 
 ```powershell
-.\Build.ps1 `
+.\BuildHelper\Build.ps1 `
   -Configuration Release `
   -Platform Win32 `
   -BdsRoot 'C:\Program Files (x86)\Embarcadero\Studio\37.0'
@@ -1378,15 +1378,15 @@ Mit explizitem BDS-Verzeichnis:
 Erwartete Ausgaben mit Delphi 13 / BDS 37.0:
 
 ```text
-Build\Win32\DAI370.bpl
-Build\Win32\DAI.McpBridge.exe
+Build\_Win32\DAI370.bpl
+Build\_Win32\DAI.McpBridge.exe
 Build\Win32\DAI.dcp
-Build\Win64\DAI370.bpl
-Build\Win64\DAI.McpBridge.exe
+Build\_Win64\DAI370.bpl
+Build\_Win64\DAI.McpBridge.exe
 Build\Win64\DAI.dcp
 ```
 
-EXE, BPL und DCP liegen unabhängig von Debug/Release gemeinsam in `Build\Win32` beziehungsweise `Build\Win64`.
+EXE und BPL liegen unabhängig von Debug/Release in `Build\_Win32` beziehungsweise `Build\_Win64`. Die DCPs bleiben in `Build\Win32` und `Build\Win64`.
 Ein Konfigurationswechsel ersetzt die Ausgabe derselben Plattform. DCUs bleiben unter `Build\<Plattform>-<Konfiguration>-Dcu` getrennt;
 die Bridge verwendet `Build\<Plattform>-<Konfiguration>-BridgeDcu`.
 Auch Testausgaben verwenden flache Namen wie `Build\Tests-CodeInsight-Win64` und `Build\Tests-CodeInsight-Win64-Dcu`.
@@ -1401,11 +1401,15 @@ DCP, Importbibliotheken und Bridge derselben Plattform werden jeweils durch den 
 `Build.ps1` prüft die beim aktuellen Build neu geschriebene versionierte BPL sowie die Bridge auf PE-Signatur, Zielarchitektur und DLL-/EXE-Typ.
 Eine vorhandene alte `DAI.bpl` oder eine unveränderte BPL eines früheren Builds zählt dabei nicht als erfolgreiches Build-Ergebnis.
 
-Nur das PreBuild-Ereignis der `DAI.McpBridge.dproj` beendet vor dem Bridge-Build laufende `DAI.McpBridge.exe`-Prozesse.
-Der Package-Build der `DAI.dproj` beendet keine Bridges. `Build.ps1` und `Build+Register.cmd` geben die Bridge-EXE
-ebenfalls erst unmittelbar vor ihrem eigenen Build frei, für Debug/Release und Win32/Win64.
-Der Aufruf `taskkill /F /IM DAI.McpBridge.exe` beendet laufende STDIO-Bridges und `dai_start`-Helfer.
-Eine nicht laufende Bridge verhindert den Build nicht. Betroffene STDIO-Clients müssen ihre MCP-Verbindung anschließend neu herstellen.
+`Build.ps1` baut Package und Bridge über `BuildHelper/DelphiCompileHelper.exe`. Die [Helper-ReadMe](BuildHelper/DelphiCompileHelper-ReadMe.md)
+beschreibt Aufrufe, Package-Registrierung, Quelle und Austausch der EXEs.
+
+Die Projektgruppe für den IDE-Build liegt unter [`Projects/DAIProjectGroup.groupproj`](Projects/DAIProjectGroup.groupproj).
+
+Das Pre-Build-Ereignis der `Projects/DAI.McpBridge.dproj` läuft beim Kompilieren und Erzeugen in Delphi sowie beim Aufruf über `Build.ps1` oder
+`Build+Register.cmd`. Es prüft den konkreten Ausgabepfad für die gewählte Plattform. Läuft dort eine Bridge in derselben Windows-Sitzung,
+verschiebt das Skript die alte EXE nach `DAI.McpBridge.exe.prebuild` und beendet die zugehörigen Prozesse. Damit kann Delphi den alten Broker
+während des Builds nicht erneut von diesem Pfad starten. Betroffene STDIO-Clients müssen ihre MCP-Verbindung anschließend neu herstellen.
 
 Kann der Compiler die aktuelle BPL wegen einer Dateisperre nicht erstellen (`F2039`), versucht `Build.ps1`, sie nach
 `DAI<Version>.bpl.deleted` umzubenennen, und wiederholt den Package-Build einmal. Eine vorhandene Sicherung wird gelöscht;
@@ -1423,17 +1427,30 @@ Mit `-DelphiVersion 11`, `12` oder `13` wird die passende Installation anhand ih
 
 Die Suche berücksichtigt die Installationswerte unter HKCU und HKLM in beiden Registryansichten. Mit `-DelphiVersion` wird ein geerbtes `%BDS%`
 ignoriert, damit beispielsweise Delphi 11 nicht versehentlich mit der Delphi-13-Toolchain gebaut wird. Ein ausdrücklich angegebenes `-BdsRoot`
-wählt das Installationsverzeichnis; zusammen mit `-DelphiVersion` muss es zu dieser Version passen.
+muss auf die registrierte Standardinstallation der gewählten Delphi-Version zeigen.
 `-SkipMissing` überspringt eine nicht installierte Version mit einer Meldung und ohne Fehler. Build- oder Registrierungsfehler bleiben Fehler.
 
 ## Installation in der 32- und 64-Bit-IDE
+
+Ein fertiges GitHub-Release entpacken und [`Register-DAI.cmd`](docs/Release-Installation.md) öffnen. Die Batch übergibt die enthaltenen BPLs an
+`DelphiRegisterHelper.exe`. Im Dialog wählst du Delphi-Version, IDE-Architektur und Profil pro Package. Die ZIP enthält auch die Helper-ReadMe.
+
+Wer Release-Artefakte erstellt, kann nach den gewünschten Release-Builds die ausgewählten Ziele zu einer ZIP-Datei zusammenfassen.
+
+```powershell
+.\BuildHelper\New-DAIReleaseArchive.ps1 -Version 1.2.40 -Target 11-Win32,13-Win32,13-Win64
+```
+
+Das Beispiel übernimmt die Binaries aus `Build/_Win32` und `Build/_Win64`. In `dist/DAI-1.2.40.zip` heißen die Ordner `Win32` und `Win64`. Für den Upload mit `RELEASE.cmd` lässt sich GitHub CLI bei Bedarf
+über [`Install-GitHub-CLI.cmd`](Install-GitHub-CLI.cmd) installieren. Die Batch verwendet Chocolatey (`gh`), wenn es verfügbar ist,
+ansonsten WinGet (`GitHub.cli`). Eine vorhandene Installation wird weiterverwendet.
 
 Das Design-Time-Package muss zur Architektur der **IDE** passen. Die Zielplattform eines geöffneten Anwendungsprojekts ist dafür nicht maßgeblich.
 
 | IDE | Programm relativ zu `%BDS%` | Package relativ zum DAI-Projekt | Package-Schlüssel unter dem BDS-Benutzerprofil |
 | --- | --- | --- | --- |
-| 32 Bit | `bin\bds.exe` | `Build\Win32\DAI370.bpl` | `Known Packages` |
-| 64 Bit | `bin64\bds.exe` | `Build\Win64\DAI370.bpl` | `Known Packages x64` |
+| 32 Bit | `bin\bds.exe` | `Build\_Win32\DAI370.bpl` | `Known Packages` |
+| 64 Bit | `bin64\bds.exe` | `Build\_Win64\DAI370.bpl` | `Known Packages x64` |
 
 Bei der vorliegenden Installation lauten die Schlüssel:
 
@@ -1450,15 +1467,13 @@ Die Package-Zuordnung erfolgt über die verschiedenen Schlüsselnamen; ein Wechs
 Alternativ kann `Build.ps1` das Package nach einem erfolgreichen Build für den aktuellen Windowsbenutzer registrieren:
 
 ```powershell
-.\Build.ps1 -Configuration Release -Platform IDE -DelphiVersion 13 -Register
+.\BuildHelper\Build.ps1 -Configuration Release -Platform IDE -DelphiVersion 13 -Register
 ```
 
-`-Register` ist optional; ohne diesen Schalter baut das Skript ausschließlich. Die Registrierung schreibt den vollständigen Pfad der beim aktuellen
-Build neu erzeugten und geprüften BPL als Zeichenfolgenwert mit einer DAI-Beschreibung in den passenden `Known Packages`-Schlüssel unter
-`HKEY_CURRENT_USER\Software\Embarcadero\BDS\<BDS-Version>`. Sie erfolgt erst, nachdem alle angeforderten Package- und Bridge-Builds erfolgreich waren.
-Alte Einträge mit demselben BPL-Namen oder dem früheren `DAI.bpl` aus dem gemeinsamen Ausgabeordner sowie den bisherigen
-Debug-/Release-Ausgaben dieses Projekts und derselben Architektur werden ersetzt;
-zugehörige deaktivierte DAI-Einträge werden entfernt.
+`-Register` ist optional; ohne diesen Schalter baut das Skript ausschließlich. `DelphiCompileHelper.exe` registriert die neu erzeugte und geprüfte BPL im BDS-Standardprofil des aktuellen Benutzers
+für die passende Delphi-Version und IDE-Architektur. Er wird erst nach allen angeforderten Package- und Bridge-Builds aufgerufen.
+Alte DAI-Einträge aus früheren Ausgabeordnern dieses Checkouts werden migriert. Für den Wechsel von einer anderen DAI-Installation
+auf diesen Checkout lässt sich der Eintrag über `Register-DAI.cmd` gezielt aktualisieren.
 Andere Packages bleiben erhalten. Es werden keine HKLM-Schlüssel geschrieben und keine Administratorrechte benötigt.
 Die betreffende IDE vor Build und Registrierung schließen und anschließend wieder öffnen, damit sie das Package lädt und keine alten Registrierungen
 beim Beenden zurückschreibt. Eine fehlende 64-Bit-IDE wird bei `-Platform IDE` übersprungen.
@@ -1469,7 +1484,7 @@ Für Delphi 11 bis 13 gemeinsam:
 BUILD+REGISTER.cmd
 ```
 
-Die CMD-Datei ruft für jede Version `Build.ps1 -Configuration Release -Platform IDE -DelphiVersion <Version> -Register -SkipMissing` auf.
+Die CMD-Datei ruft für jede Version `BuildHelper/Build.ps1 -Configuration Release -Platform IDE -DelphiVersion <Version> -Register -SkipMissing` auf.
 Nicht installierte Versionen werden übersprungen. Nach einem Fehler werden die übrigen Versionen trotzdem versucht; der abschließende Exitcode
 ist `1`, wenn mindestens ein Build oder eine Registrierung fehlschlug, sonst `0`. Standardmäßig bleibt das Fenster mit `pause` geöffnet.
 Für unbeaufsichtigte Aufrufe entfällt die Pause:

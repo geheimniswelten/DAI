@@ -23,16 +23,21 @@
 
 ## Install
 
+**Binary release**
+* Extract the entire ZIP into its final directory. `Register-DAI.cmd` opens `DelphiRegisterHelper.exe` with the included BPLs.
+* Select the Delphi version, IDE architecture and profile, then click **Registrieren**, **Aktualisieren** or **Deregistrieren**.
+* Keep each BPL next to its bridge in the included `Win32` or `Win64` directory.
+
 **Script**
 * compile and register (Delphi 11 ➔ 13)
-* .\\Build+Register.cmd -> .\\Build.ps1 
+* `Build+Register.cmd` runs `BuildHelper/Build.ps1`, which uses the bundled `DelphiCompileHelper.exe`.
 
 **Manual**
 * open in Delphi and "install" the package
-* .\\DAIProjectGroup.groupproj
+* .\\Projects\\DAIProjectGroup.groupproj
 
 **only Register**
-* copy the matching package from `Build/Win32/DAI???.bpl` or `Build/Win64/DAI???.bpl` (architecture of the IDE)
+* copy the matching package from `Build/_Win32/DAI???.bpl` or `Build/_Win64/DAI???.bpl` (architecture of the IDE)
 * copy `DAI.McpBridge.exe` from the same output directory alongside the BPL (broker, STDIO bridge, and `dai_start`)
 * register the BPL in `HKCU\Software\Embarcadero\BDS\<IDE version>\Known Packages` or `Known Packages x64`
 * Delphi 11 / 12 / 13 use IDE registry versions `22.0` / `23.0` / `37.0`; only register Win64 when that IDE is installed

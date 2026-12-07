@@ -10,6 +10,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE = ROOT / "Source"
+PROJECTS = ROOT / "Projects"
 MAX_LINE_LENGTH = 180
 
 REQUIRED_TOOLS = {
@@ -151,7 +152,7 @@ def check_pascal_encodings(errors: list[str]) -> None:
 
 
 def check_source_whitespace_and_line_endings(errors: list[str]) -> None:
-    for path in sorted([*SOURCE.glob("*.pas"), ROOT / "DAI.dpk"]):
+    for path in sorted([*SOURCE.glob("*.pas"), PROJECTS / "DAI.dpk"]):
         data = path.read_bytes()
         body = data[3:] if data.startswith(b"\xef\xbb\xbf") else data
         for number, line in enumerate(read_project_text(path).splitlines(), start=1):
@@ -166,7 +167,7 @@ def check_source_whitespace_and_line_endings(errors: list[str]) -> None:
 
 
 def check_line_lengths(errors: list[str]) -> None:
-    for path in sorted([*SOURCE.glob("*.pas"), ROOT / "DAI.dpk"]):
+    for path in sorted([*SOURCE.glob("*.pas"), PROJECTS / "DAI.dpk"]):
         for number, line in enumerate(read_project_text(path).splitlines(), start=1):
             if len(line) > MAX_LINE_LENGTH:
                 fail(errors, f"{path.relative_to(ROOT)}:{number}: {len(line)} Zeichen")
@@ -291,7 +292,7 @@ def read_dfm_text(path: Path) -> str:
 
 
 def check_frame_resources(errors: list[str]) -> None:
-    dproj_text = read_project_text(ROOT / "DAI.dproj")
+    dproj_text = read_project_text(PROJECTS / "DAI.dproj")
     frame_pattern = re.compile(r"\b(T[A-Za-z_][A-Za-z0-9_]*)\s*=\s*class\s*\(\s*TFrame\s*\)", re.IGNORECASE)
     for path in sorted(SOURCE.glob("*.pas")):
         content = read_project_text(path)
@@ -316,7 +317,7 @@ def check_frame_resources(errors: list[str]) -> None:
             fail(errors, f"{dfm_path.name}: gemischte oder alleinstehende CR-Zeilenenden sind nicht erlaubt")
 
         reference_pattern = re.compile(
-            rf'<DCCReference\s+Include="Source\\{re.escape(path.name)}">(.*?)</DCCReference>',
+            rf'<DCCReference\s+Include="\.\.\\Source\\{re.escape(path.name)}">(.*?)</DCCReference>',
             flags=re.IGNORECASE | re.DOTALL,
         )
         reference_match = reference_pattern.search(dproj_text)
@@ -350,9 +351,9 @@ BRIDGE_UNITS = BRIDGE_ONLY_UNITS | {"h5u.DAI.Bridge.Version", "h5u.DAI.Broker.Pi
 
 
 def check_package_references(errors: list[str]) -> None:
-    dpk = read_project_text(ROOT / "DAI.dpk")
+    dpk = read_project_text(PROJECTS / "DAI.dpk")
     for path in sorted(SOURCE.glob("*.pas")):
-        expected = f"{path.stem} in 'Source\\{path.name}'"
+        expected = f"{path.stem} in '..\\Source\\{path.name}'"
         in_package = expected.lower() in dpk.lower()
         if path.stem in BRIDGE_ONLY_UNITS | LEGACY_TEST_UNITS:
             if in_package:
@@ -365,7 +366,7 @@ def check_package_references(errors: list[str]) -> None:
 
 def check_no_getit_dependencies(errors: list[str]) -> None:
     """DAI uses its own MCP implementation and the Delphi/Indy standard packages."""
-    dpk, _ = strip_pascal_strings_and_comments(read_project_text(ROOT / "DAI.dpk"))
+    dpk, _ = strip_pascal_strings_and_comments(read_project_text(PROJECTS / "DAI.dpk"))
     match = re.search(r"\brequires\s+(.*?);", dpk, flags=re.IGNORECASE | re.DOTALL)
     expected = {"rtl", "vcl", "vclimg", "vclie", "designide", "xmlrtl", "indysystem", "indycore", "indyprotocols",
                 "dbrtl", "firedac", "firedaccommon", "firedaccommondriver", "firedacsqlitedriver"}
@@ -374,7 +375,7 @@ def check_no_getit_dependencies(errors: list[str]) -> None:
         fail(errors, "DAI.dpk: ausschließlich die dokumentierten Delphi-/Indy-Standardpakete sind erlaubt")
 
     vendor = re.compile(r"^(?:mcpconnect|neon|logify|jose)(?:[0-9]|\.|$)|^d\.mcpserver(?:\.|$)|^sdm", re.IGNORECASE)
-    for path in sorted([*SOURCE.glob("*.pas"), ROOT / "DAI.McpBridge.dpr"]):
+    for path in sorted([*SOURCE.glob("*.pas"), PROJECTS / "DAI.McpBridge.dpr"]):
         code, _ = strip_pascal_strings_and_comments(read_project_text(path))
         for uses in re.finditer(r"\buses\s+(.*?);", code, flags=re.IGNORECASE | re.DOTALL):
             for unit in uses.group(1).split(","):
@@ -382,7 +383,7 @@ def check_no_getit_dependencies(errors: list[str]) -> None:
                 if vendor.match(name):
                     fail(errors, f"{path.relative_to(ROOT)}: unerwünschte GetIt-Unit {name}")
 
-    tree = ET.parse(ROOT / "DAI.dproj")
+    tree = ET.parse(PROJECTS / "DAI.dproj")
     for node in tree.iter():
         tag = node.tag.rsplit("}", 1)[-1]
         if tag in {"DCC_UnitSearchPath", "DCC_UsePackage"}:
@@ -393,33 +394,33 @@ def check_no_getit_dependencies(errors: list[str]) -> None:
 
 def check_dproj(errors: list[str]) -> None:
     try:
-        tree = ET.parse(ROOT / "DAI.dproj")
+        tree = ET.parse(PROJECTS / "DAI.dproj")
     except ET.ParseError as exc:
         fail(errors, f"DAI.dproj ist kein gültiges XML: {exc}")
         return
 
-    text = read_project_text(ROOT / "DAI.dproj")
+    text = read_project_text(PROJECTS / "DAI.dproj")
     if "<MainSource>DAI.dpk</MainSource>" not in text:
         fail(errors, "DAI.dproj verwendet nicht DAI.dpk")
     for path in sorted(SOURCE.glob("*.pas")):
-        reference = f'Source\\{path.name}'
+        reference = f'..\\Source\\{path.name}'
         in_package = reference.lower() in text.lower()
         if path.stem in BRIDGE_ONLY_UNITS | LEGACY_TEST_UNITS:
             if in_package:
                 fail(errors, f"DAI.dproj enthält die getrennte Unit {path.name}")
         elif not in_package:
             fail(errors, f"DAI.dproj referenziert {path.name} nicht")
-    bridge_dpr = read_project_text(ROOT / "DAI.McpBridge.dpr")
-    bridge_dproj = read_project_text(ROOT / "DAI.McpBridge.dproj")
+    bridge_dpr = read_project_text(PROJECTS / "DAI.McpBridge.dpr")
+    bridge_dproj = read_project_text(PROJECTS / "DAI.McpBridge.dproj")
     for name in sorted(BRIDGE_UNITS):
-        reference = f"Source\\{name}.pas"
+        reference = f"..\\Source\\{name}.pas"
         if not (SOURCE / f"{name}.pas").is_file() or reference not in bridge_dpr or reference not in bridge_dproj:
             fail(errors, f"DAI.McpBridge: direkte Projektreferenz für {name} fehlt")
     ns = {"msbuild": "http://schemas.microsoft.com/developer/msbuild/2003"}
     suffix = tree.find("msbuild:PropertyGroup[@Condition=\"'$(Base)'!=''\"]/msbuild:DllSuffix", ns)
     if suffix is None or (suffix.text or "").lower() != "$(auto)":
         fail(errors, "DAI.dproj: DllSuffix muss $(Auto) für versionsgetrennte Packages verwenden")
-    if not re.search(r"\{\$LIBSUFFIX\s+AUTO\s*\}", read_project_text(ROOT / "DAI.dpk"), re.IGNORECASE):
+    if not re.search(r"\{\$LIBSUFFIX\s+AUTO\s*\}", read_project_text(PROJECTS / "DAI.dpk"), re.IGNORECASE):
         fail(errors, "DAI.dpk: LIBSUFFIX AUTO fehlt")
     target = tree.find("msbuild:PropertyGroup/msbuild:TargetedPlatforms", ns)
     if target is None or target.text != "3":
@@ -846,7 +847,7 @@ def check_known_invalid_symbols(errors: list[str]) -> None:
 
 def check_qualified_system_monitor(errors: list[str]) -> None:
     pattern = re.compile(r"(?<![A-Za-z0-9_.])TMonitor\b", re.IGNORECASE)
-    for path in sorted([*SOURCE.glob("*.pas"), ROOT / "DAI.dpk"]):
+    for path in sorted([*SOURCE.glob("*.pas"), PROJECTS / "DAI.dpk"]):
         content = read_project_text(path)
         stripped, _ = strip_pascal_strings_and_comments(content)
         for match in pattern.finditer(stripped):
@@ -1059,9 +1060,9 @@ def supported_windows_property_text(dproj: str) -> str:
 
 
 def check_version_consistency(errors: list[str]) -> None:
-    expected = "1.2.39"
+    expected = "1.2.40"
     consts = read_project_text(SOURCE / "h5u.DAI.Consts.pas")
-    dproj = read_project_text(ROOT / "DAI.dproj")
+    dproj = read_project_text(PROJECTS / "DAI.dproj")
     test_client = read_project_text(ROOT / "Test-MCP.ps1")
     changelog = read_project_text(ROOT / "CHANGELOG.md").replace("\r\n", "\n")
 
@@ -1306,7 +1307,7 @@ def check_lexical_content(content: str) -> list[str]:
 
 
 def check_lexical_balance(errors: list[str]) -> None:
-    for path in sorted([*SOURCE.glob("*.pas"), ROOT / "DAI.dpk"]):
+    for path in sorted([*SOURCE.glob("*.pas"), PROJECTS / "DAI.dpk"]):
         for label, content, conditional_errors in pascal_compilation_views(read_project_text(path)):
             for error in conditional_errors + check_lexical_content(content):
                 fail(errors, f"{path.relative_to(ROOT)} [{label}]: {error}")
@@ -1314,9 +1315,11 @@ def check_lexical_balance(errors: list[str]) -> None:
 def deliverable_files() -> list[Path]:
     """Check the shipped source, excluding builds, personal chats and permission files."""
     local_artifacts = {"__pycache__", "__history", "__recovery"}
-    files = [p for folder in (SOURCE, ROOT / "Scripts", ROOT / "docs", ROOT / "SDK") for p in folder.rglob("*")
+    files = [p for folder in (SOURCE, ROOT / "Scripts", ROOT / "docs", ROOT / "SDK", ROOT / "BuildHelper") for p in folder.rglob("*")
              if p.is_file() and local_artifacts.isdisjoint(p.relative_to(ROOT).parts) and p.suffix.lower() != ".pyc"]
-    names = ("DAI.dpk", "DAI.dproj", "DAI.McpBridge.dpr", "DAI.McpBridge.dproj", "Build.ps1", "Test-MCP.ps1", ".gitignore",
+    names = ("Projects/DAI.dpk", "Projects/DAI.dproj", "Projects/DAI.McpBridge.dpr", "Projects/DAI.McpBridge.dproj",
+             "Projects/DAIProjectGroup.groupproj", "Test-MCP.ps1", ".gitignore",
+             "Register-DAI.cmd", "Install-GitHub-CLI.cmd",
              "README.md", "CHANGELOG.md", "FINAL_VERIFICATION.md", "PORT_RESERVATION.md", "GETIT_COMPARISON.txt", "OPENTOOLSAPI_CODE_INSIGHT.md")
     files.extend(ROOT / name for name in names if (ROOT / name).is_file())
     return files
