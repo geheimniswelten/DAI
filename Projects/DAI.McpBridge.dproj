@@ -65,7 +65,8 @@
         <SanitizedProjectName>DAI_McpBridge</SanitizedProjectName>
         <DCC_ExeOutput>..\Build\_$(Platform)</DCC_ExeOutput>
         <DCC_BplOutput>..\Build\_$(Platform)</DCC_BplOutput>
-        <DCC_DcuOutput>..\Build\$(Platform)-$(Config)-Dcu</DCC_DcuOutput>
+        <DCC_DcuOutput>..\Build\$(Platform)-$(Config)-BridgeDcu</DCC_DcuOutput>
+        <DCC_UnitSearchPath>$(BDS)\lib\$(Platform)\release;$(DCC_UnitSearchPath)</DCC_UnitSearchPath>
         <DCC_DcpOutput>..\Build\$(Platform)</DCC_DcpOutput>
         <VerInfo_Locale>1031</VerInfo_Locale>
         <DllSuffix>$(Auto)</DllSuffix>

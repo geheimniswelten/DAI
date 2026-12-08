@@ -114,8 +114,7 @@ foreach ($currentPlatform in $platforms) {
 
     $buildArguments = @('-Build', $helperVersion, '-NoSyncEnvFiles', '-P', $currentPlatform,
         '-C', $Configuration)
-    $sdkLibrary = Join-Path $BdsRoot "lib\$currentPlatform\release"
-    $packageArguments = $buildArguments + @($projectFile, "/p:DCC_UnitSearchPath=$sdkLibrary", '/verbosity:minimal')
+    $packageArguments = $buildArguments + @($projectFile, '/verbosity:minimal')
 
     $buildLines = [System.Collections.Generic.List[string]]::new()
     & $compileHelper @packageArguments | ForEach-Object {
@@ -159,13 +158,7 @@ foreach ($currentPlatform in $platforms) {
     $packageFile = $builtPackages[0]
     Assert-TargetBinary -Path $packageFile -TargetPlatform $currentPlatform -IsPackage $true
 
-    $bridgeDcu = Join-Path $projectRoot "Build\$currentPlatform-$Configuration-BridgeDcu"
-    New-Item -ItemType Directory -Path $binaryOutput, $bridgeDcu -Force | Out-Null
-    # The helper runs in the project directory. Relative paths also avoid comma
-    # separators in MSBuild property values for checkouts such as this one.
-    $bridgeArguments = $buildArguments + @($bridgeProjectFile, "/p:DCC_ExeOutput=..\Build\_$currentPlatform",
-        "/p:DCC_DcuOutput=..\Build\$currentPlatform-$Configuration-BridgeDcu",
-        "/p:DCC_UnitSearchPath=$sdkLibrary", '/verbosity:minimal')
+    $bridgeArguments = $buildArguments + @($bridgeProjectFile, '/verbosity:minimal')
     & $compileHelper @bridgeArguments
     if ($LASTEXITCODE -ne 0) {
         throw "Der Delphi-MCP-Bridge-Build für $currentPlatform ist mit Exitcode $LASTEXITCODE fehlgeschlagen."

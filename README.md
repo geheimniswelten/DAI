@@ -137,7 +137,7 @@ laufen; Status erneut prüfen. Auch ohne Token funktionieren die lokalen Prozess
 Manueller Aufruf (der Client kommuniziert anschließend über STDIN/STDOUT):
 
 ```text
-DAI.McpBridge.exe --launcher --url http://127.0.0.1:7331/mcp --ide "C:\Program Files (x86)\Embarcadero\Studio\37.0\bin\bds.exe" --dai-version 1.2.40
+DAI.McpBridge.exe --launcher --url http://127.0.0.1:7331/mcp --ide "C:\Program Files (x86)\Embarcadero\Studio\37.0\bin\bds.exe" --dai-version 1.2.41
 ```
 
 Alle automatisch registrierten Starthelfer und die Angaben für die manuelle Registrierung enthalten mit `--dai-version` die DAI-Version der registrierenden IDE.
@@ -1388,7 +1388,8 @@ Build\Win64\DAI.dcp
 
 EXE und BPL liegen unabhängig von Debug/Release in `Build\_Win32` beziehungsweise `Build\_Win64`. Die DCPs bleiben in `Build\Win32` und `Build\Win64`.
 Ein Konfigurationswechsel ersetzt die Ausgabe derselben Plattform. DCUs bleiben unter `Build\<Plattform>-<Konfiguration>-Dcu` getrennt;
-die Bridge verwendet `Build\<Plattform>-<Konfiguration>-BridgeDcu`.
+die Bridge verwendet `Build\<Plattform>-<Konfiguration>-BridgeDcu`. Die DPROJ-Dateien legen diese Ausgaben und den SDK-Suchpfad
+für Builds aus der IDE und über den CompileHelper fest.
 Auch Testausgaben verwenden flache Namen wie `Build\Tests-CodeInsight-Win64` und `Build\Tests-CodeInsight-Win64-Dcu`.
 Alle Ausgabeverzeichnisse liegen direkt unter `Build`; Testdaten mit eigenen Unterverzeichnissen liegen im temporären Verzeichnis.
 
@@ -1397,7 +1398,8 @@ Win32 und Win64 sind im DPROJ aktiviert. Mit `-Platform Win32` oder `-Platform W
 `bds.exe` geprüft. Ein vorhandener Win64-Compiler allein bedeutet keine installierte 64-Bit-IDE.
 `DllSuffix=$(Auto)` im DPROJ und `{$LIBSUFFIX AUTO}` im DPK verwenden automatisch das Package-Versionssuffix des Compilers.
 Die Ausgabeverzeichnisse bleiben gleich; BPLs verschiedener Delphi-Versionen erhalten unterschiedliche Namen. DCP-/DCU-Dateien bleiben ohne Versionssuffix.
-DCP, Importbibliotheken und Bridge derselben Plattform werden jeweils durch den letzten Build ersetzt, auch bei einem Wechsel der Delphi-Version.
+DCP und Bridge derselben Plattform werden jeweils durch den letzten Build ersetzt, auch bei einem Wechsel der Delphi-Version.
+Das DAI-Package verwendet die Delphi-Ausgabe ohne C++Builder-Header und -Bibliotheken.
 `Build.ps1` prüft die beim aktuellen Build neu geschriebene versionierte BPL sowie die Bridge auf PE-Signatur, Zielarchitektur und DLL-/EXE-Typ.
 Eine vorhandene alte `DAI.bpl` oder eine unveränderte BPL eines früheren Builds zählt dabei nicht als erfolgreiches Build-Ergebnis.
 
@@ -1438,10 +1440,10 @@ Ein fertiges GitHub-Release entpacken und [`Register-DAI.cmd`](docs/Release-Inst
 Wer Release-Artefakte erstellt, kann nach den gewünschten Release-Builds die ausgewählten Ziele zu einer ZIP-Datei zusammenfassen.
 
 ```powershell
-.\BuildHelper\New-DAIReleaseArchive.ps1 -Version 1.2.40 -Target 11-Win32,13-Win32,13-Win64
+.\BuildHelper\New-DAIReleaseArchive.ps1 -Version 1.2.41 -Target 11-Win32,13-Win32,13-Win64
 ```
 
-Das Beispiel übernimmt die Binaries aus `Build/_Win32` und `Build/_Win64`. In `dist/DAI-1.2.40.zip` heißen die Ordner `Win32` und `Win64`. Für den Upload mit `RELEASE.cmd` lässt sich GitHub CLI bei Bedarf
+Das Beispiel übernimmt die Binaries aus `Build/_Win32` und `Build/_Win64`. In `dist/DAI-1.2.41.zip` heißen die Ordner `Win32` und `Win64`. Für den Upload mit `RELEASE.cmd` lässt sich GitHub CLI bei Bedarf
 über [`Install-GitHub-CLI.cmd`](Install-GitHub-CLI.cmd) installieren. Die Batch verwendet Chocolatey (`gh`), wenn es verfügbar ist,
 ansonsten WinGet (`GitHub.cli`). Eine vorhandene Installation wird weiterverwendet.
 

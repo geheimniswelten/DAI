@@ -6,7 +6,9 @@ Set-StrictMode -Version Latest
 
 # All installation files and registry keys below are fixtures. This test never
 # writes to the real Delphi registry and does not invoke a Delphi compiler.
-$buildHelperDirectory = Join-Path (Split-Path -Parent $PSScriptRoot) 'BuildHelper'
+$repositoryDirectory = Split-Path -Parent $PSScriptRoot
+$buildHelperDirectory = Join-Path $repositoryDirectory 'BuildHelper'
+$projectSourceDirectory = Join-Path $repositoryDirectory 'Projects'
 . (Join-Path $buildHelperDirectory 'Build.Registration.ps1')
 
 class BuildRegistrationTestKey {
@@ -143,6 +145,14 @@ function Invoke-BuildRegistrationFixtureRegistry {
     $global:LASTEXITCODE = 0
 }
 
+function Get-ProjectBuildProperty {
+    param([xml] $Project, [string] $Name)
+    $node = $Project.SelectSingleNode(
+        "/*[local-name()='Project']/*[local-name()='PropertyGroup']/*[local-name()='$Name']")
+    if ($null -eq $node) { throw "Missing $Name project property." }
+    return $node.InnerText
+}
+
 function Invoke-BuildRegistrationFixtureCompiler {
     param([object[]] $Arguments)
     $state = $global:DAIBuildRegistrationFixture
@@ -157,21 +167,21 @@ function Invoke-BuildRegistrationFixtureCompiler {
         return
     }
 
-    if ($Arguments.Count -lt 9 -or $Arguments[0] -ne '-Build' -or
+    if ($Arguments.Count -ne 9 -or $Arguments[0] -ne '-Build' -or
         $Arguments[1] -ne $state.Version -or $Arguments[2] -ne '-NoSyncEnvFiles' -or
         $Arguments[3] -ne '-P' -or $Arguments[4] -notin @('Win32','Win64') -or
-        $Arguments[5] -ne '-C' -or $Arguments[6] -ne $state.Configuration) {
-        throw 'Expected a full helper build with the selected Delphi version, platform and configuration.'
+        $Arguments[5] -ne '-C' -or $Arguments[6] -ne $state.Configuration -or
+        $Arguments[8] -ne '/verbosity:minimal') {
+        throw 'Expected a full helper build with the selected Delphi version, platform and configuration and no DCC overrides.'
     }
     $platform = $Arguments[4]
     $project = Split-Path -Leaf $Arguments[7]
-    $options = @{}
-    foreach ($arg in $Arguments[8..($Arguments.Count - 1)]) {
-        if ($arg -match '^/p:([A-Za-z_]+)=(.+)$') { $options[$Matches[1]] = $Matches[2] }
-    }
-    if ($options['DCC_UnitSearchPath'] -ne (Join-Path $state.SdkRoot "lib\$platform\release")) {
-        throw 'Fixture library does not match the selected SDK and platform.'
-    }
+    [xml] $projectSettings = Get-Content -LiteralPath $Arguments[7] -Raw
+    $outputProperty = if ($project -eq 'DAI.dproj') { 'DCC_BplOutput' } else { 'DCC_ExeOutput' }
+    $relativeOutput = (Get-ProjectBuildProperty -Project $projectSettings -Name $outputProperty).
+        Replace('$(Platform)', $platform).Replace('$(Config)', $state.Configuration)
+    $projectDirectory = Split-Path -Parent $Arguments[7]
+    $output = [IO.Path]::GetFullPath((Join-Path $projectDirectory $relativeOutput))
     $state.Commands.Add([pscustomobject]@{ Project=$project; Arguments=$Arguments })
     if ($project -eq 'DAI.dproj') {
         $state.PackageAttempts++
@@ -182,7 +192,7 @@ function Invoke-BuildRegistrationFixtureCompiler {
         }
         if ($state.Mode -in @('locked-output-retry', 'rename-blocked', 'retry-failure')) {
             if ($state.PackageAttempts -eq 1) {
-                $packagePath = "..\Build\_$platform\DAI$($state.PackageSuffix).bpl"
+                $packagePath = Join-Path $relativeOutput "DAI$($state.PackageSuffix).bpl"
                 Write-Output "[dcc32 Fatal Error] F2039 Could not create output file '$packagePath'"
                 $global:LASTEXITCODE = 41
                 return
@@ -196,17 +206,9 @@ function Invoke-BuildRegistrationFixtureCompiler {
         if ($state.Mode -eq 'package-failure') { $global:LASTEXITCODE = 41; return }
         if ($state.Mode -eq 'stale-package') { return }
         $binaryPlatform = if ($state.Mode -eq 'wrong-package-architecture') { 'Win64' } else { $platform }
-        New-TestBinary -Path (Join-Path $state.ProjectRoot "Build\_$platform\DAI$($state.PackageSuffix).bpl") -Platform $binaryPlatform -Package
+        New-TestBinary -Path (Join-Path $output "DAI$($state.PackageSuffix).bpl") -Platform $binaryPlatform -Package
     }
     elseif ($project -eq 'DAI.McpBridge.dproj') {
-        if ($options['DCC_ExeOutput'] -ne "..\Build\_$platform") {
-            throw 'Fixture bridge output missing.'
-        }
-        if ($options['DCC_DcuOutput'] -ne "..\Build\$platform-$($state.Configuration)-BridgeDcu") {
-            throw 'Fixture isolated bridge DCU output missing.'
-        }
-        $projectDirectory = Split-Path -Parent $Arguments[7]
-        $output = [IO.Path]::GetFullPath((Join-Path $projectDirectory $options['DCC_ExeOutput']))
         if ($state.Mode -eq 'bridge-failure' -or
             ($state.Mode -eq 'second-bridge-failure' -and $platform -eq 'Win64')) {
             $global:LASTEXITCODE = 42
@@ -235,9 +237,9 @@ function Test-BuildPipeline {
     $fixtureHelper = Join-Path $fixtureBuildHelper 'DelphiCompileHelper.exe'
     New-TestBinary -Path $fixtureHelper
     New-Item -Path Function: -Name $fixtureHelper -Value { Invoke-BuildRegistrationFixtureCompiler -Arguments $args } | Out-Null
-    [System.IO.File]::WriteAllText((Join-Path $fixtureProjects 'DAI.dproj'), '<Project />')
+    Copy-Item -LiteralPath (Join-Path $projectSourceDirectory 'DAI.dproj') -Destination $fixtureProjects
     if ($Mode -ne 'missing-bridge-project') {
-        [System.IO.File]::WriteAllText((Join-Path $fixtureProjects 'DAI.McpBridge.dproj'), '<Project />')
+        Copy-Item -LiteralPath (Join-Path $projectSourceDirectory 'DAI.McpBridge.dproj') -Destination $fixtureProjects
     }
     $helperPath = (Join-Path $buildHelperDirectory 'Build.Registration.ps1').Replace("'", "''")
     $mockHelpers = @'
@@ -257,10 +259,9 @@ function Open-BdsUserRegistryKey {
     [System.IO.File]::WriteAllText((Join-Path $fixtureBuildHelper 'Build.Registration.ps1'),
                                   $mockHelpers.Replace('__HELPER_PATH__', $helperPath))
     $suffix = if ($Version -eq '11') { '280' } elseif ($Version -eq '12') { '290' } else { '370' }
-    $fixtureInstallation = Get-DelphiInstallation -DelphiVersion $Version
     $global:DAIBuildRegistrationFixture = [pscustomobject] @{
-        ProjectRoot = $fixtureProject; Mode = $Mode; Configuration = $Configuration;
-        Version = $Version; SdkRoot = if ($fixtureInstallation) { $fixtureInstallation.RootDir } else { '' };
+        Mode = $Mode; Configuration = $Configuration;
+        Version = $Version;
         ExpectedBuildCommands = $ExpectedCommands;
         PackageSuffix = $suffix; PackageAttempts = 0;
         RegistryRows = $script:RegistryRows;
@@ -512,8 +513,22 @@ try {
     Test-BuildPipeline -Mode rename-blocked -Platform Win32 -ExpectFailure $true -ExpectedCommands 1
     Test-BuildPipeline -Mode retry-failure -Platform Win32 -ExpectFailure $true -ExpectedCommands 2
 
-    $buildProjectRoot = Split-Path -Parent $PSScriptRoot
-    [xml] $bridgeProject = Get-Content -LiteralPath (Join-Path $buildProjectRoot 'Projects\DAI.McpBridge.dproj') -Raw
+    [xml] $packageProject = Get-Content -LiteralPath (Join-Path $projectSourceDirectory 'DAI.dproj') -Raw
+    [xml] $bridgeProject = Get-Content -LiteralPath (Join-Path $projectSourceDirectory 'DAI.McpBridge.dproj') -Raw
+    foreach ($projectSettings in @($packageProject, $bridgeProject)) {
+        Assert-Test ((Get-ProjectBuildProperty -Project $projectSettings -Name 'DCC_UnitSearchPath') -eq
+            '$(BDS)\lib\$(Platform)\release;$(DCC_UnitSearchPath)') 'The project prepends the selected SDK library directory.'
+        Assert-Test ((Get-ProjectBuildProperty -Project $projectSettings -Name 'DCC_DcpOutput') -eq
+            '..\Build\$(Platform)') 'The project keeps DCPs in the platform directory.'
+    }
+    Assert-Test ((Get-ProjectBuildProperty -Project $packageProject -Name 'DCC_BplOutput') -eq
+        '..\Build\_$(Platform)') 'The package project directs BPLs to the binary directory.'
+    Assert-Test ((Get-ProjectBuildProperty -Project $bridgeProject -Name 'DCC_ExeOutput') -eq
+        '..\Build\_$(Platform)') 'The bridge project directs executables to the binary directory.'
+    Assert-Test ((Get-ProjectBuildProperty -Project $packageProject -Name 'DCC_DcuOutput') -eq
+        '..\Build\$(Platform)-$(Config)-Dcu') 'The package project keeps its own DCUs.'
+    Assert-Test ((Get-ProjectBuildProperty -Project $bridgeProject -Name 'DCC_DcuOutput') -eq
+        '..\Build\$(Platform)-$(Config)-BridgeDcu') 'The bridge project keeps its own DCUs.'
     $baseCondition = "'" + '$(Base)' + "'!=''"
     $baseBridgeEvents = @($bridgeProject.SelectNodes("//*[local-name()='PreBuildEvent']") |
         Where-Object { $_.ParentNode.GetAttribute('Condition') -eq $baseCondition })

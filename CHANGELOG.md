@@ -1,5 +1,11 @@
 # Änderungsprotokoll
 
+## 1.2.41
+
+- DAI und der Starthelfer liefern die Cache-Angaben für MCP 2026-07-28. Dadurch kann Codex ihre Werkzeuge wieder laden.
+- Package und Bridge verwenden beim IDE- und Skript-Build die Ausgabe- und SDK-Suchpfade aus der jeweiligen DPROJ.
+- Der DAI-Package-Build erzeugt nur die Delphi-Ausgaben und spart die C++Builder-Dateien `.bpi`, `.lib` und `.a` aus.
+
 ## 1.2.40
 
 - EXE und BPL werden unter `Build/_Win32` und `Build/_Win64` ausgegeben. DCU- und DCP-Pfade behalten ihre bisherigen Namen.

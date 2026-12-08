@@ -203,6 +203,8 @@ begin
   Result.AddPair('resultType', 'complete');
   Result.AddPair('_meta', BuildServerMeta);
   Result.AddPair('supportedVersions', LVersions);
+  Result.AddPair('ttlMs', TJSONNumber.Create(0));
+  Result.AddPair('cacheScope', 'private');
   Result.AddPair('capabilities', LCapabilities);
   Result.AddPair('instructions', TDAIMCPCatalog.ServerInstructions);
 end;
@@ -322,6 +324,8 @@ begin
     begin
       LResult.AddPair('resultType', 'complete');
       LResult.AddPair('_meta', BuildServerMeta);
+      LResult.AddPair('ttlMs', TJSONNumber.Create(0));
+      LResult.AddPair('cacheScope', 'private');
     end;
     LResult.AddPair('tools', TDAIMCPTools.ListTools);
     Exit(JsonRpcResponse(LId, LResult));

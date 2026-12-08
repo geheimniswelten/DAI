@@ -1,5 +1,11 @@
 # Projektregeln
 
+## Delphi-Builds
+
+- Projektoptionen für Package und Bridge in der jeweiligen DPROJ pflegen. Dazu gehören die Such- und Ausgabepfade, Defines und Werte für Debug und Release.
+- Reguläre externe Builds über `BuildHelper/Build.ps1` ausführen. Für ein einzelnes Projekt `BuildHelper/DelphiCompileHelper.exe` mit dessen DPROJ verwenden. Der Helper richtet mit `rsvars.bat` die Umgebung der gewählten Delphi-Version ein und startet MSBuild mit der Projektdatei.
+- Eigene Aufrufe von `MSBuild.exe` oder `dcc*.exe` sowie projektbezogene `/p:`-Overrides auf gezielte Diagnosen und isolierte Tests beschränken, die sie erfordern.
+
 ## DAI-Version
 
 - Maßgeblich ist der letzte Git-Commit (`HEAD`). Vergleiche vor Änderungen an DAI die aktuelle `CDAIVersion` in `Source/h5u.DAI.Consts.pas` mit der Version in `HEAD`.

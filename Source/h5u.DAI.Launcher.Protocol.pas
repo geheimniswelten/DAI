@@ -239,6 +239,8 @@ begin
     LVersions.Add('2025-11-25');
     LVersions.Add('2025-06-18');
     LResult.AddPair('supportedVersions', LVersions);
+    LResult.AddPair('ttlMs', TJSONNumber.Create(0));
+    LResult.AddPair('cacheScope', 'private');
     LResult.AddPair('capabilities', Capabilities);
     Exit(RPCResponse(LId, LResult));
   end;
@@ -247,6 +249,11 @@ begin
   if LMethod = 'tools/list' then
   begin
     LResult := CompleteResult(LModern);
+    if LModern then
+    begin
+      LResult.AddPair('ttlMs', TJSONNumber.Create(0));
+      LResult.AddPair('cacheScope', 'private');
+    end;
     LResult.AddPair('tools', Tools);
     Exit(RPCResponse(LId, LResult));
   end;

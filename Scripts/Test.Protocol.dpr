@@ -338,6 +338,10 @@ begin
   Response := Post('{"jsonrpc":"2.0","method":"notifications/initialized","params":{}}', SessionId);
   Check((Response.StatusCode = 202) and (Response.ContentAsString = ''),
     'notification returns empty 202; status=' + IntToStr(Response.StatusCode) + '; body=' + Response.ContentAsString);
+  Response := Post('{"jsonrpc":"2.0","id":101,"method":"tools/list"}', SessionId);
+  Check((Response.StatusCode = 200) and (Pos('"tools"', Response.ContentAsString) > 0), 'legacy tools/list');
+  Check((Pos('"ttlMs"', Response.ContentAsString) = 0) and (Pos('"cacheScope"', Response.ContentAsString) = 0),
+    'legacy tools/list omits cache metadata');
   Response := Post('{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"file_read","arguments":{}}}', SessionId);
   Check((Response.StatusCode = 200) and (TDAIMCPTools.CallCount = 1), 'legacy tool executes once');
   Response := Post('{"jsonrpc":"2.0","method":"tools/call","params":{"name":"file_read","arguments":{}}}', SessionId);
@@ -362,13 +366,23 @@ begin
   Check(Response.StatusCode = 200, 'modern stateless ping');
   Check(Response.HeaderValue['Mcp-Session-Id'] = '', 'modern response has no session');
   Check(Pos('"resultType":"complete"', Response.ContentAsString) > 0, 'modern result type');
+  Check((Pos('"ttlMs"', Response.ContentAsString) = 0) and (Pos('"cacheScope"', Response.ContentAsString) = 0),
+    'modern ping omits cache metadata');
   Response := Post('{"jsonrpc":"2.0","id":5,"method":"server/discover","params":{' + CModernMeta + '}}', '', '2026-07-28', 'server/discover');
   Check((Response.StatusCode = 200) and (Pos('supportedVersions', Response.ContentAsString) > 0), 'modern discovery');
+  Check((Pos('"ttlMs":0', Response.ContentAsString) > 0) and (Pos('"cacheScope":"private"', Response.ContentAsString) > 0),
+    'modern discovery is private and not cached');
   Check(CheckFileSafetyInstructions(Response.ContentAsString, 'modern discovery') = LInitializationInstructions,
     'legacy initialize and modern discovery distribute the same complete file safety rules');
+  Response := Post('{"jsonrpc":"2.0","id":102,"method":"tools/list","params":{' + CModernMeta + '}}', '', '2026-07-28', 'tools/list');
+  Check((Response.StatusCode = 200) and (Pos('"tools"', Response.ContentAsString) > 0), 'modern tools/list');
+  Check((Pos('"ttlMs":0', Response.ContentAsString) > 0) and (Pos('"cacheScope":"private"', Response.ContentAsString) > 0),
+    'modern tools/list is private and not cached');
   Response := Post('{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"file_read","arguments":{},' +
     CModernMeta + '}}', '', '2026-07-28', 'tools/call', 'file_read');
   Check((Response.StatusCode = 200) and (TDAIMCPTools.CallCount = 3), 'modern tool executes once');
+  Check((Pos('"ttlMs"', Response.ContentAsString) = 0) and (Pos('"cacheScope"', Response.ContentAsString) = 0),
+    'modern tool call omits cache metadata');
   Response := Post('{"jsonrpc":"2.0","id":7,"method":"ping","params":{' + CModernMeta + '}}', '', '2026-07-28', 'tools/list');
   Check((Response.StatusCode = 400) and (Pos('-32020', Response.ContentAsString) > 0), 'reject mismatched method header');
   Response := Post('{"jsonrpc":"2.0","id":7,"method":"ping","params":{' +

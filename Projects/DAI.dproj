@@ -43,11 +43,12 @@
         <DCC_F>false</DCC_F>
         <GenPackage>true</GenPackage>
         <DCC_Namespace>System;Xml;Data;Datasnap;Web;Soap;$(DCC_Namespace)</DCC_Namespace>
-        <DCC_CBuilderOutput>All</DCC_CBuilderOutput>
+        <DCC_CBuilderOutput>None</DCC_CBuilderOutput>
         <SanitizedProjectName>DAI</SanitizedProjectName>
         <DCC_ExeOutput>..\Build\_$(Platform)</DCC_ExeOutput>
         <DCC_BplOutput>..\Build\_$(Platform)</DCC_BplOutput>
         <DCC_DcuOutput>..\Build\$(Platform)-$(Config)-Dcu</DCC_DcuOutput>
+        <DCC_UnitSearchPath>$(BDS)\lib\$(Platform)\release;$(DCC_UnitSearchPath)</DCC_UnitSearchPath>
         <DCC_DcpOutput>..\Build\$(Platform)</DCC_DcpOutput>
         <VerInfo_Locale>1031</VerInfo_Locale>
         <DllSuffix>$(Auto)</DllSuffix>

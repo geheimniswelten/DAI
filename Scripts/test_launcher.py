@@ -412,7 +412,9 @@ def check_rejected_target(bridge: Bridge, lease: FixtureLease, creation_time: st
 
 def run_offline(env: TestEnvironment) -> None:
     bridge = env.make_bridge()
-    tools = bridge.request("tools/list")["result"]["tools"]
+    legacy_tools = bridge.request("tools/list")["result"]
+    check("ttlMs" not in legacy_tools and "cacheScope" not in legacy_tools, "Legacy tools/list omits cache metadata")
+    tools = legacy_tools["tools"]
     check({tool["name"] for tool in tools} == {"delphi_status", "delphi_start", "delphi_stop"},
           f"Offline tools: {tools}")
     check_status(bridge.tool("delphi_status"), env)
@@ -429,13 +431,17 @@ def run_offline(env: TestEnvironment) -> None:
     response = profile_bridge.tool_response("delphi_stop", {"timeout_ms": 100})
     check(response.get("error", {}).get("code") == -32602,
           "Profile selection requires explicit process identity for stop")
-    discovery = bridge.request("server/discover", {"_meta": MODERN_META})
-    check("2026-07-28" in discovery["result"]["supportedVersions"], "Offline modern discovery")
+    discovery = bridge.request("server/discover", {"_meta": MODERN_META})["result"]
+    check("2026-07-28" in discovery["supportedVersions"], "Offline modern discovery")
     modern_tools = bridge.request("tools/list", {"_meta": MODERN_META})["result"]
     check(modern_tools["resultType"] == "complete" and len(modern_tools["tools"]) == 3,
           "Modern offline tool discovery")
+    for method, result in (("server/discover", discovery), ("tools/list", modern_tools)):
+        check(type(result["ttlMs"]) is int and result["ttlMs"] == 0 and result["cacheScope"] == "private",
+              f"Modern {method} is private and not cached")
     modern_status = bridge.request("tools/call", {"name": "delphi_status", "arguments": {}, "_meta": MODERN_META})["result"]
     check(modern_status["resultType"] == "complete", "Modern offline tool result metadata")
+    check("ttlMs" not in modern_status and "cacheScope" not in modern_status, "Modern tool call omits cache metadata")
     check_status(modern_status["structuredContent"], env)
     invalid_arguments(bridge)
     check(bridge.tool("delphi_stop", {"timeout_ms": 100})["outcome"] == "not_running", "Stop while offline")

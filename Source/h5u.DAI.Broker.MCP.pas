@@ -199,6 +199,8 @@ begin
   Result.AddPair('resultType', 'complete');
   Result.AddPair('_meta', BuildServerMeta);
   Result.AddPair('supportedVersions', LVersions);
+  Result.AddPair('ttlMs', TJSONNumber.Create(0));
+  Result.AddPair('cacheScope', 'private');
   Result.AddPair('capabilities', LCapabilities);
   Result.AddPair('instructions', TDAIMCPCatalog.ServerInstructions + ' DAI-Broker: Mit dai_instances_list verfügbare IDEs ermitteln. ' +
     'Bei mehreren Instanzen das Werkzeugargument ide ausdrücklich setzen. Für zustandsgebundene Folgeaufrufe dieselbe instance_id verwenden.');
@@ -465,6 +467,8 @@ begin
     begin
       LResult.AddPair('resultType', 'complete');
       LResult.AddPair('_meta', BuildServerMeta);
+      LResult.AddPair('ttlMs', TJSONNumber.Create(0));
+      LResult.AddPair('cacheScope', 'private');
     end;
     LResult.AddPair('tools', BrokerTools(ADispatch));
     Exit(JsonRpcResponse(LId, LResult));
