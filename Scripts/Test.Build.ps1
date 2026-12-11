@@ -37,7 +37,7 @@ foreach ($currentPlatform in $platforms) {
         '-$R+'
         "-E$outputDirectory"
         "-N0$dcuDirectory"
-        "-U$stubDirectory;$BuildSourceDirectory;$sourceDirectory;$toolsApiDirectory;$libraryDirectory"
+        "-U$stubDirectory;$(Join-Path $PSScriptRoot 'ProjectOptionsTests');$BuildSourceDirectory;$sourceDirectory;$toolsApiDirectory;$libraryDirectory"
         (Join-Path $PSScriptRoot 'Test.Build.dpr')
     )
     & $compiler @compilerArguments

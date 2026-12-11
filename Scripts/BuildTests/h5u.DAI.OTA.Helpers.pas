@@ -14,6 +14,7 @@ type
     class var LastSelectedProject: IOTAProject;
     class var DispatchDepth: Integer;
     class var WritePreflightCount: Integer;
+    class var WritePreflightPaths: TArray<string>;
     class procedure RunOnMainThread(const AProc: TProc); static;
     class function ProjectByNameOrPath(const AProjectNameOrPath: string): IOTAProject; static;
     class function ProjectFileName(const AProject: IOTAProject): string; static;
@@ -85,6 +86,7 @@ end;
 class procedure TDAIOTA.RequireNoReparseWritePath(const AFileName: string);
 begin
   Inc(WritePreflightCount);
+  WritePreflightPaths := WritePreflightPaths + [AFileName];
 end;
 
 class function TDAIOTA.IsReadOnlyReferenceFile(const AFileName: string): Boolean;

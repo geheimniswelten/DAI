@@ -9,7 +9,9 @@ uses
   System.StrUtils,
   System.SyncObjs,
   System.SysUtils,
+  Winapi.Windows,
   ToolsAPI,
+  DAI.ProjectOptions.Fixture,
   DAI.Build.Fixture,
   h5u.DAI.OTA.Build,
   h5u.DAI.OTA.Helpers;
@@ -111,6 +113,7 @@ begin
   TDAIOTA.LastSelectedProject := nil;
   TDAIOTA.TestGroup := NewGroup;
   TDAIOTA.WritePreflightCount := 0;
+  TDAIOTA.WritePreflightPaths := nil;
   Check(TDAIOTA.DispatchDepth = 0, 'previous build released the IDE dispatch scope');
 end;
 
@@ -152,6 +155,89 @@ begin
           LJson.Free;
         end;
       end;
+end;
+
+procedure OutputMacroCases;
+const
+  ProfileRootVariable = '_DAI_BUILD_TEST_PROFILE_ROOT';
+  UnknownMacro = '$(_DAI_BUILD_TEST_UNDEFINED_1144AFF6)';
+  OutputProbe = 'dai-output-policy-check.tmp';
+var
+  LActiveConfiguration, LPlatformConfiguration: TTestConfiguration;
+  LBuilder: TTestBuilder;
+  LDenied: Boolean;
+  LJson: TJSONObject;
+  LOptions: TTestProjectOptions;
+  LOutputRoot, LPreviousProfileRoot: string;
+  LProject: IOTAProject;
+  LProjectFixture: TTestProject;
+begin
+  ResetFixture;
+  LBuilder := TTestBuilder.Create;
+  LBuilder.Succeeded := True;
+  LProjectFixture := TTestProject.Create;
+  LProject := LProjectFixture;
+  LProjectFixture.FileNameValue := TPath.Combine(FixtureRoot, 'Report.dpr');
+  LProjectFixture.BuilderValue := LBuilder;
+  LProjectFixture.ConfigurationValue := 'Release';
+  LProjectFixture.PlatformValue := 'Win64';
+  LOptions := TTestProjectOptions.Create;
+  LProjectFixture.OptionsValue := LOptions;
+  LOptions.CurrentConfigurationValue := LProjectFixture.ConfigurationValue;
+  LOptions.CurrentPlatformValue := LProjectFixture.PlatformValue;
+  LActiveConfiguration := TTestConfiguration.Create('Cfg_1', 'Release', '', nil);
+  LOptions.ActiveConfigurationValue := LActiveConfiguration;
+  LPlatformConfiguration := TTestConfiguration.Create('Cfg_1_Win64', 'Release', 'Win64', LActiveConfiguration);
+  LOptions.ConfigurationsValue := [LActiveConfiguration, LPlatformConfiguration];
+  LActiveConfiguration.LinkPlatform('Win64', LPlatformConfiguration);
+  LActiveConfiguration.Define('_root', '$(' + ProfileRootVariable + ')\$(Config)');
+  LActiveConfiguration.Define('_bin', '$(_root)\SharedBin');
+  LActiveConfiguration.Define('DCC_ExeOutput', '$(_bin)');
+  LPlatformConfiguration.Define('_bin', '$(_root)\$(Platform)\Bin');
+  LPlatformConfiguration.Define('DCC_DcuOutput', '$(_root)\Dcu\$(MainSource)');
+  LPlatformConfiguration.Define('DCC_BplOutput', '$(_root)\Bpl');
+  LPlatformConfiguration.Define('DCC_DcpOutput', '$(_root)\Dcp');
+  TDAIOTA.TestProjects := [LProject];
+
+  LPreviousProfileRoot := System.SysUtils.GetEnvironmentVariable(ProfileRootVariable);
+  Check(Winapi.Windows.SetEnvironmentVariable(ProfileRootVariable, 'Profile Output'), 'test process environment is set');
+  try
+    LJson := TDAIBuildService.CompileProject(LProject.FileName, False, False);
+    try
+      Check(LJson.GetValue<Boolean>('succeeded'), 'resolved output macros allow compilation');
+      Check(Length(LBuilder.Calls) = 1, 'resolved output macros reach the native builder once');
+      LOutputRoot := TPath.Combine(FixtureRoot, 'Profile Output\Release');
+      Check(MatchText(TPath.Combine(LOutputRoot, 'Win64\Bin\' + OutputProbe), TDAIOTA.WritePreflightPaths),
+        'the EXE output uses the active platform override and inherited environment macro');
+      Check(MatchText(TPath.Combine(LOutputRoot, 'Dcu\Report.dpr\' + OutputProbe), TDAIOTA.WritePreflightPaths),
+        'the DCU output uses the live project main source name');
+      Check(MatchText(TPath.Combine(LOutputRoot, 'Bpl\' + OutputProbe), TDAIOTA.WritePreflightPaths),
+        'the expanded BPL output is checked for writes');
+      Check(MatchText(TPath.Combine(LOutputRoot, 'Dcp\' + OutputProbe), TDAIOTA.WritePreflightPaths),
+        'the expanded DCP output is checked for writes');
+    finally
+      LJson.Free;
+    end;
+
+    TDAIOTA.LastSelectedProject := nil;
+    LPlatformConfiguration.Define('DCC_ExeOutput', UnknownMacro);
+    LDenied := False;
+    try
+      LJson := TDAIBuildService.CompileProject(LProject.FileName, False, False);
+      LJson.Free;
+    except
+      on E: EInvalidOperation do
+        LDenied := ContainsText(E.Message, 'DCC_ExeOutput') and ContainsText(E.Message, UnknownMacro);
+    end;
+    Check(LDenied, 'an unresolved output reports both the compiler option and the unknown macro');
+    Check(Length(LBuilder.Calls) = 1, 'an unresolved output prevents another native build');
+    Check(TDAIOTA.LastSelectedProject = nil, 'an unresolved output is rejected before selecting the project');
+  finally
+    if LPreviousProfileRoot = '' then
+      Winapi.Windows.SetEnvironmentVariable(ProfileRootVariable, nil)
+    else
+      Winapi.Windows.SetEnvironmentVariable(ProfileRootVariable, PChar(LPreviousProfileRoot));
+  end;
 end;
 
 procedure GroupCase(const AFullBuild, AClearMessages, ASecondSucceeds: Boolean);
@@ -299,6 +385,7 @@ begin
     FixtureRoot := TPath.Combine(TPath.GetDirectoryName(ParamStr(0)), 'VirtualWorkspaceNotCreated');
     Check(not TDirectory.Exists(FixtureRoot), 'synthetic workspace has no files to save or compile');
     SingleProjectCases;
+    OutputMacroCases;
     for LFullBuild in [False, True] do
       for LClear in [False, True] do
         for LSecondSucceeds in [False, True] do

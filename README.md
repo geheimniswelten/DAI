@@ -137,7 +137,7 @@ laufen; Status erneut prüfen. Auch ohne Token funktionieren die lokalen Prozess
 Manueller Aufruf (der Client kommuniziert anschließend über STDIN/STDOUT):
 
 ```text
-DAI.McpBridge.exe --launcher --url http://127.0.0.1:7331/mcp --ide "C:\Program Files (x86)\Embarcadero\Studio\37.0\bin\bds.exe" --dai-version 1.2.41
+DAI.McpBridge.exe --launcher --url http://127.0.0.1:7331/mcp --ide "C:\Program Files (x86)\Embarcadero\Studio\37.0\bin\bds.exe" --dai-version 1.2.42
 ```
 
 Alle automatisch registrierten Starthelfer und die Angaben für die manuelle Registrierung enthalten mit `--dai-version` die DAI-Version der registrierenden IDE.
@@ -1440,10 +1440,10 @@ Ein fertiges GitHub-Release entpacken und [`Register-DAI.cmd`](docs/Release-Inst
 Wer Release-Artefakte erstellt, kann nach den gewünschten Release-Builds die ausgewählten Ziele zu einer ZIP-Datei zusammenfassen.
 
 ```powershell
-.\BuildHelper\New-DAIReleaseArchive.ps1 -Version 1.2.41 -Target 11-Win32,13-Win32,13-Win64
+.\BuildHelper\New-DAIReleaseArchive.ps1 -Version 1.2.42 -Target 11-Win32,13-Win32,13-Win64
 ```
 
-Das Beispiel übernimmt die Binaries aus `Build/_Win32` und `Build/_Win64`. In `dist/DAI-1.2.41.zip` heißen die Ordner `Win32` und `Win64`. Für den Upload mit `RELEASE.cmd` lässt sich GitHub CLI bei Bedarf
+Das Beispiel übernimmt die Binaries aus `Build/_Win32` und `Build/_Win64`. In `dist/DAI-1.2.42.zip` heißen die Ordner `Win32` und `Win64`. Für den Upload mit `RELEASE.cmd` lässt sich GitHub CLI bei Bedarf
 über [`Install-GitHub-CLI.cmd`](Install-GitHub-CLI.cmd) installieren. Die Batch verwendet Chocolatey (`gh`), wenn es verfügbar ist,
 ansonsten WinGet (`GitHub.cli`). Eine vorhandene Installation wird weiterverwendet.
 

@@ -13,6 +13,9 @@ type
   public
     FileNameValue: string;
     BuilderValue: IOTAProjectBuilder;
+    OptionsValue: IOTAProjectOptions;
+    ConfigurationValue: string;
+    PlatformValue: string;
     function AddNotifier(const ANotifier: IOTAModuleNotifier): Integer;
     procedure AddToInterface;
     function Close: Boolean;
@@ -232,7 +235,7 @@ end;
 
 function TTestProject.GetProjectOptions: IOTAProjectOptions;
 begin
-  Result := nil;
+  Result := OptionsValue;
 end;
 
 function TTestProject.GetProjectBuilder: IOTAProjectBuilder;
@@ -317,7 +320,7 @@ end;
 
 function TTestProject.GetConfiguration: string;
 begin
-  raise EInvalidOperation.Create('Unexpected synthetic OTA call: TTestProject.GetConfiguration');
+  Result := ConfigurationValue;
 end;
 
 function TTestProject.GetFrameworkType: string;
@@ -327,7 +330,7 @@ end;
 
 function TTestProject.GetPlatform: string;
 begin
-  raise EInvalidOperation.Create('Unexpected synthetic OTA call: TTestProject.GetPlatform');
+  Result := PlatformValue;
 end;
 
 procedure TTestProject.SetConfiguration(const Value: string);

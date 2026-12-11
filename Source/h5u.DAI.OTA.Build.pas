@@ -27,6 +27,7 @@ uses
   System.Classes,
   System.Generics.Collections,
   System.IOUtils,
+  System.RegularExpressions,
   System.StrUtils,
   System.SysUtils,
   Winapi.Windows,
@@ -123,18 +124,96 @@ var
   LConfiguration: IOTABuildConfiguration;
   LConfigurations: IOTAProjectOptionsConfigurations;
   LEditor: IOTAEditor;
-  LIndex: Integer;
-  LCommonDirectory, LOption, LPath, LProjectDirectory, LUserDirectory: string;
+  LIndex, LSourceEditorCount: Integer;
+  LMainSource, LOption, LPath, LProjectDirectory, LProjectFileName, LSourceEditorFile: string;
+  LServices: IOTAServices;
+
+  function ResolveMacro(const AMatch: TMatch): string;
+  var
+    LName: string;
+  begin
+    LName := AMatch.Groups[1].Value;
+    if MatchText(LName, ['PROJECTDIR', 'MSBuildProjectDirectory']) then
+      Exit(LProjectDirectory);
+    if SameText(LName, 'MSBuildProjectName') then
+      Exit(TPath.GetFileNameWithoutExtension(LProjectFileName));
+    if SameText(LName, 'Platform') and (AProject.CurrentPlatform <> '') then
+      Exit(AProject.CurrentPlatform);
+    if MatchText(LName, ['Config', 'Configuration']) and (AProject.CurrentConfiguration <> '') then
+      Exit(AProject.CurrentConfiguration);
+
+    Result := LConfiguration.GetValue(LName);
+    if Result <> '' then
+      Exit;
+    if SameText(LName, 'MainSource') and (LMainSource <> '') then
+      Exit(LMainSource);
+    if not LConfiguration.PropertyExists(LName) then
+    begin
+      if Assigned(LServices) then
+        Result := LServices.ExpandRootMacro(AMatch.Value)
+      else
+        Result := GetEnvironmentVariable(LName);
+      if (Result <> '') and (Result <> AMatch.Value) then
+        Exit;
+      if SameText(LName, 'BDS') then
+        Exit(TDAISettings.Instance.ExpandPath('%BDS%'));
+      if SameText(LName, 'BDSCOMMONDIR') then
+        Exit(TPath.GetDirectoryName(TDAISettings.Instance.CatalogRepositoryAllUsersDirectory));
+      if SameText(LName, 'BDSUSERDIR') then
+        Exit(TPath.GetDirectoryName(TDAISettings.Instance.CatalogRepositoryDirectory));
+    end;
+    // Leave unknown or empty macros in place so the write-path check rejects them.
+    Result := AMatch.Value;
+  end;
+
+  function ExpandOutputMacros(const APath: string): string;
+  var
+    LIteration, LMatchIndex: Integer;
+    LMatch: TMatch;
+    LMatches: TMatchCollection;
+    LPrevious: string;
+  begin
+    Result := APath;
+    for LIteration := 1 to 8 do
+    begin
+      if not Result.Contains('$(') then
+        Break;
+      LPrevious := Result;
+      LMatches := TRegEx.Matches(LPrevious, '\$\(([A-Za-z_][A-Za-z0-9_.-]*)\)');
+      for LMatchIndex := LMatches.Count - 1 downto 0 do
+      begin
+        LMatch := LMatches[LMatchIndex];
+        Delete(Result, LMatch.Index, LMatch.Length);
+        Insert(ResolveMacro(LMatch), Result, LMatch.Index);
+      end;
+      if Result = LPrevious then
+        Break;
+    end;
+  end;
+
 begin
   if not Assigned(AProject) then
     Exit;
+  LProjectFileName := TDAIOTA.ProjectFileName(AProject);
+  LProjectDirectory := TPath.GetDirectoryName(LProjectFileName);
+  LSourceEditorCount := 0;
   RequireWritableBuildFile(AProject.FileName);
   for LIndex := 0 to AProject.ModuleFileCount - 1 do
   begin
     LEditor := AProject.ModuleFileEditors[LIndex];
-    if Assigned(LEditor) then
-      RequireWritableBuildFile(LEditor.FileName);
+    if not Assigned(LEditor) then
+      Continue;
+    RequireWritableBuildFile(LEditor.FileName);
+    if MatchText(TPath.GetExtension(LEditor.FileName), ['.dpr', '.dpk']) then
+    begin
+      Inc(LSourceEditorCount);
+      LSourceEditorFile := LEditor.FileName;
+    end;
   end;
+  if MatchText(TPath.GetExtension(LProjectFileName), ['.dpr', '.dpk']) then
+    LMainSource := TPath.GetFileName(LProjectFileName)
+  else if LSourceEditorCount = 1 then
+    LMainSource := ExtractRelativePath(LProjectFileName, LSourceEditorFile);
   RequireWritableBuildFile(ResolveTargetExecutable(AProject));
   if not Supports(AProject.ProjectOptions, IOTAProjectOptionsConfigurations, LConfigurations) then
     Exit;
@@ -144,30 +223,16 @@ begin
   if Trim(AProject.CurrentPlatform) <> '' then
     if Assigned(LConfiguration.PlatformConfiguration[AProject.CurrentPlatform]) then
       LConfiguration := LConfiguration.PlatformConfiguration[AProject.CurrentPlatform];
-  LProjectDirectory := TPath.GetDirectoryName(TDAIOTA.ProjectFileName(AProject));
-  LCommonDirectory := GetEnvironmentVariable('BDSCOMMONDIR');
-  if LCommonDirectory = '' then
-    LCommonDirectory := TPath.GetDirectoryName(TDAISettings.Instance.CatalogRepositoryAllUsersDirectory);
-  LUserDirectory := GetEnvironmentVariable('BDSUSERDIR');
-  if LUserDirectory = '' then
-    LUserDirectory := TPath.GetDirectoryName(TDAISettings.Instance.CatalogRepositoryDirectory);
+  Supports(BorlandIDEServices, IOTAServices, LServices);
   for LOption in ['DCC_ExeOutput', 'DCC_DcuOutput', 'DCC_BplOutput', 'DCC_DcpOutput'] do
   begin
     LPath := Trim(LConfiguration.GetValue(LOption));
     if LPath = '' then
       Continue;
-    LPath := StringReplace(LPath, '$(PROJECTDIR)', LProjectDirectory, [rfReplaceAll, rfIgnoreCase]);
-    LPath := StringReplace(LPath, '$(MSBuildProjectDirectory)', LProjectDirectory, [rfReplaceAll, rfIgnoreCase]);
-    LPath := StringReplace(LPath, '$(Platform)', AProject.CurrentPlatform, [rfReplaceAll, rfIgnoreCase]);
-    LPath := StringReplace(LPath, '$(Config)', AProject.CurrentConfiguration, [rfReplaceAll, rfIgnoreCase]);
-    LPath := StringReplace(LPath, '$(Configuration)', AProject.CurrentConfiguration, [rfReplaceAll, rfIgnoreCase]);
-    LPath := StringReplace(LPath, '$(MSBuildProjectName)', TPath.GetFileNameWithoutExtension(AProject.FileName), [rfReplaceAll, rfIgnoreCase]);
-    LPath := StringReplace(LPath, '$(BDS)', '%BDS%', [rfReplaceAll, rfIgnoreCase]);
-    LPath := StringReplace(LPath, '$(BDSCOMMONDIR)', LCommonDirectory, [rfReplaceAll, rfIgnoreCase]);
-    LPath := StringReplace(LPath, '$(BDSUSERDIR)', LUserDirectory, [rfReplaceAll, rfIgnoreCase]);
-    // Unresolved custom MSBuild expressions cannot be classified safely as an output directory.
-    if LPath.Contains('$(') or LPath.Contains('@(') then
-      raise EInvalidOperation.CreateFmt('Der IDE-Build-Ausgabepfad für %s enthält nicht auflösbare Makros: %s', [LOption, LPath]);
+    LPath := Trim(ExpandOutputMacros(LPath));
+    if (LPath = '') or LPath.Contains('$(') or LPath.Contains('@(') or LPath.Contains('%(') then
+      raise EInvalidOperation.CreateFmt('Der IDE-Build-Ausgabepfad für %s enthält nicht auflösbare Makros: %s',
+        [LOption, LConfiguration.GetValue(LOption)]);
     if not TPath.IsPathRooted(LPath) and not LPath.Contains('%') then
       LPath := TPath.Combine(LProjectDirectory, LPath);
     LPath := TDAISettings.Instance.ExpandPath(LPath);

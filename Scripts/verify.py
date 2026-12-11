@@ -1060,7 +1060,7 @@ def supported_windows_property_text(dproj: str) -> str:
 
 
 def check_version_consistency(errors: list[str]) -> None:
-    expected = "1.2.41"
+    expected = "1.2.42"
     consts = read_project_text(SOURCE / "h5u.DAI.Consts.pas")
     dproj = read_project_text(PROJECTS / "DAI.dproj")
     test_client = read_project_text(ROOT / "Test-MCP.ps1")

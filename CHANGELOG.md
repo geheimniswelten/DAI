@@ -1,5 +1,9 @@
 # Änderungsprotokoll
 
+## 1.2.42
+
+- Die Vorabprüfung für IDE-Builds löst benutzerdefinierte Delphi-Umgebungsvariablen und Projektmakros wie `$(MainSource)` in den Ausgabepfaden auf. Unauflösbare Ausgabepfade werden weiterhin vor dem Build gemeldet.
+
 ## 1.2.41
 
 - DAI und der Starthelfer liefern die Cache-Angaben für MCP 2026-07-28. Dadurch kann Codex ihre Werkzeuge wieder laden.
