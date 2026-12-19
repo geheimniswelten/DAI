@@ -68,25 +68,28 @@ begin
     'Kein sichtbarer Editor-Tab bedeutet nicht ungeladen. Geladene Projektgruppen umfassen GROUPPROJ/BDSGROUP/BPG, ' +
     'geladene Projekte ihre DPROJ sowie DPR/DPK, auch ohne Editor-Tab. Zu einem geladenen Formularmodul gehören PAS und DFM/FMX gemeinsam, in beide Richtungen. ' +
     'Andere Projektmitglieder sind nicht allein wegen ihrer Projektzugehörigkeit geladen; Projektdateiliste und geladene Module unterscheiden. ' +
-    'Geladene Dateien ausschließlich über DAI/ToolsAPI im IDE-Zustand bearbeiten; ungespeicherte IDE-Puffer sind maßgeblich. ' +
+    'Geladene Dateien möglichst über DAI/ToolsAPI im IDE-Zustand bearbeiten; ungespeicherte IDE-Puffer sind maßgeblich. ' +
     'Geladene DPR/DPK bei Bedarf mit file_open im IDE-Codeeditor öffnen und den aktuellen Puffer bearbeiten. ' +
+    'editor_tab_close schließt die Editoransicht. file_close entlädt Dateien, Projekte oder Projektgruppen. ' +
     'Vor Textänderungen den vollständigen aktuellen Inhalt mit file_read (interfaces_only: false, maximum_characters: 0) lesen. ' +
-    'Für kleine Änderungen file_edit mit expected_sha256 und eindeutigen old_text/new_text-Blöcken verwenden. ' +
-    'Ersetzungen gelten für dasselbe Original und dürfen sich nicht überschneiden; file_write bleibt für vollständigen Inhalt verfügbar. ' +
+    'Textänderungen mit vollständigem Inhalt über file_write und expected_sha256 ausführen. ' +
     'Im IDE-Puffer werden nur Unterschiede Undo-fähig geändert; danach Inhalt und Speicherstatus prüfen. ' +
     'Vorhandene Schlussleerzeilen erhalten; die Anzahl abschließender Zeilenumbrüche nur auf ausdrücklichen Auftrag ändern. ' +
     'Hashkonflikte durch erneutes Lesen und Abgleichen lösen. ' +
     'Vorhandene Benutzeränderungen nicht ungefragt speichern, verwerfen oder mit einer älteren Datenträgerdatei überschreiben. ' +
     'DFM/FMX möglichst mit den nativen Designerwerkzeugen bearbeiten: form_component_create, form_component_delete, ' +
     'form_component_set_property und form_component_move. Für unterstützte Operationen diese Werkzeuge bevorzugen. ' +
+    'Ereignisse wie OnClick bevorzugt mit form_component_set_property zuweisen. Der Standardeditor kann für ein freies Ereignis die Methode anlegen. ' +
+    'Danach den PAS-Puffer neu lesen und den Rumpf gezielt bearbeiten. Bei Bearbeitung im DFM/FMX-Text zuerst Deklaration und Implementierung ' +
+    'in PAS anlegen und erst danach den Methodennamen im Formulartext zuweisen. ' +
     'Formulartext nur für dort nicht unterstützte Änderungen und ausschließlich im IDE-Textpuffer bearbeiten. ' +
-    'Projektoptionen mit project_options_read lesen und ausschließlich über project_option_set/project_option_remove ändern, nicht per DPROJ-XML. ' +
+    'Projektoptionen mit project_options_read lesen und bevorzugt über project_option_set/project_option_remove ändern. ' +
     'form_show_as_text schaltet normalerweise den vorhandenen PAS-Editor-Tab auf DFM-/FMX-Text um; standardmäßig sind das keine getrennten Tabs. ' +
     'Danach die gewünschte Formulartextdatei über den vollständigen Pfad erneut mit file_read lesen und den tatsächlichen Puffer prüfen. ' +
     'Nicht annehmen, dass der bisher aktive Tab weiterhin PAS-Text enthält. Bei ungespeicherten PAS-Änderungen die Umschaltgrenzen beachten. ' +
-    'Geladene Dateien niemals zusätzlich direkt auf dem Datenträger ändern. Fehlender Textpuffer, fehlende OTA-Operation oder unerreichbares DAI ' +
-    'erlauben keinen Datenträger-Ausweichweg. Direkte Dateibearbeitung nur bei nachweislich geschlossener Datei oder beendeten betroffenen IDEs. ' +
-    'Bei unbekanntem Ladezustand erst klären und keine externe Schreibänderung ausführen; DAI offline bedeutet nicht IDE beendet. ' +
+    'Direkte Dateibearbeitung ist ein Ausweichweg bei unerreichbarem DAI, geschlossener Datei oder fehlender Operation. ' +
+    'Einschränkung nennen und bekannte offene/ungespeicherte Puffer schützen. Einen unbekannten Ladezustand nicht als geschlossen ausgeben; ' +
+    'DAI offline bedeutet nicht IDE beendet. ' +
     'Die IDE allein für diese Prüfung nicht ungefragt starten. Berechtigungen werden in der IDE nach Projekt und KI-Chat bzw. MCP-Sitzung abgefragt. ' +
     'project_open liefert einen Auftrag mit request_id. Danach ausschließlich request_id im selben Chat bzw. derselben MCP-Sitzung übergeben, ' +
     'bis finished=true. Ein Client-Timeout bricht den Wechsel nicht ab; nicht erneut starten. Native Speichern/Verwerfen/Abbrechen-Dialoge beachten. ' +
@@ -961,7 +964,11 @@ begin
     '"column":{"type":"integer","minimum":1,"maximum":32767,"description":"Visuelle Editorspalte (ab 1, Standard 1); erfordert line."}},' +
     '"required":["file"],"additionalProperties":false}',
     False);
-  AddTool(Result, 'file_close', 'Schließt eine Datei über die IDE und lässt deren Speicherdialog zu.',
+  AddTool(Result, 'editor_tab_close', 'Schließt nur den geöffneten Quelltext-Tab zur Datei und erhält Delphis Speicherrückfrage.',
+    '{"type":"object","properties":{"file":{"type":"string"}},"required":["file"],"additionalProperties":false}', False);
+  AddTool(Result, 'file_close',
+    'Entlädt eine Datei, ein Projekt oder eine Projektgruppe über die IDE. Gespeicherte Gruppenmitglieder schließen die Gruppe als Ganzes. ' +
+    'Delphis Speicherrückfragen bleiben erhalten. Für einen einzelnen Editor-Tab editor_tab_close verwenden.',
     '{"type":"object","properties":{"file":{"type":"string"}},"required":["file"],"additionalProperties":false}', False);
   AddTool(
     Result,
@@ -1106,11 +1113,15 @@ begin
     '"components":{"type":"array","items":{"type":"string","minLength":1},"minItems":1,"maxItems":1000},' +
     '"add_to_selection":{"type":"boolean","default":false},"focus":{"type":"boolean","default":true}},' +
     '"required":["file","components"],"additionalProperties":false}', False);
-  AddTool(Result, 'form_component_properties', 'Liest Eigenschaften einer Designerkomponente; Propertypfade wie Font.Size sind optional auswählbar.',
+  AddTool(Result, 'form_component_properties',
+    'Liest Eigenschaften einer Designerkomponente; optional Propertypfade wie Font.Size. Bei Ereignissen zeigt display_value den Methodennamen.',
     '{"type":"object","properties":{"file":{"type":"string","minLength":1},"component":{"type":"string","minLength":1},' +
     '"properties":{"type":"array","items":{"type":"string","minLength":1},"maxItems":1000}},' +
     '"required":["file","component"],"additionalProperties":false}', True);
-  AddTool(Result, 'form_component_set_property', 'Ändert eine Property einschließlich Name über den offiziellen Designer-Propertyeditor. Für DFM/FMX bevorzugen; speichert nicht.',
+  AddTool(Result, 'form_component_set_property',
+    'Setzt eine Property im geladenen Designer über den nativen Propertyeditor, etwa Name oder OnClick. Bei Ereignissen ist value der Methodenname als String. ' +
+    'Der Standardeditor kann bei einem freien Ereignis die Methode in PAS anlegen. Bei belegtem Ereignis kann ein neuer Name den bisherigen Handler umbenennen. ' +
+    'Belegung zuerst lesen, PAS nach Änderung erneut lesen. Speichert nicht.',
     '{"type":"object","properties":{"file":{"type":"string","minLength":1},"component":{"type":"string","minLength":1},' +
     '"property":{"type":"string","minLength":1},"value":{"type":["string","number","boolean","null"]}},' +
     '"required":["file","component","property","value"],"additionalProperties":false}', False);
@@ -1137,6 +1148,10 @@ begin
     '{"type":"object","properties":{"query":{"type":"string","default":""},"category":{"type":"string","default":""},' +
     '"include_unavailable":{"type":"boolean","default":false},"maximum_results":{"type":"integer","minimum":1,"maximum":4096,"default":500}},' +
     '"additionalProperties":false}', True);
+  AddTool(Result, 'ide_images_list',
+    'Liest PNG-Bilder der Komponentenpalette oder der IDE-Aktionsliste. query filtert qualifizierte Klassen- und Aktionsnamen sowie Titel.',
+    '{"type":"object","properties":{"source":{"type":"string","enum":["palette","actions"]},"query":{"type":"string","default":""},' +
+    '"maximum_results":{"type":"integer","minimum":1,"maximum":32,"default":10}},"required":["source"],"additionalProperties":false}', True);
   AddTool(Result, 'debugger_processes_list', 'Listet Prozesse über den aktuell gewählten IDE-Debugger auf; remote_host wählt den Remote-Rechner.',
     '{"type":"object","properties":{"remote_host":{"type":"string","maxLength":1024,"default":""},' +
     '"maximum_processes":{"type":"integer","minimum":1,"maximum":1000,"default":200}},"additionalProperties":false}', True);

@@ -3,18 +3,22 @@
 interface
 
 uses
+  System.JSON,
   System.SysUtils,
   ToolsAPI;
 
 function ActiveSource(out ASource: IOTASourceEditor; out AView: IOTAEditView; out AReason: string): Boolean;
 function ReadSource(const ASource: IOTASourceEditor; out ABytes: TBytes; out AText, AReason: string): Boolean;
+function CloseEditorTab(const AFileName: string): TJSONObject;
 
 implementation
 
 uses
   System.Classes,
   h5u.DAI.OTA.Helpers,
-  h5u.DAI.Source.Expression;
+  h5u.DAI.Settings,
+  h5u.DAI.Source.Expression,
+  h5u.DAI.Types;
 
 const
   CMaximumSourceBytes = 16 * 1024 * 1024;
@@ -63,6 +67,80 @@ begin
     if LCandidate.SameView(AView) then
       Exit(True);
   end;
+end;
+
+procedure RequireWritableEditedFile(const AEditor: IOTAEditor);
+var
+  LFileName, LExtension, LProjectFileName: string;
+begin
+  if not Assigned(AEditor) or not AEditor.Modified then
+    Exit;
+  LFileName := AEditor.FileName;
+  TDAIOTA.RequireNoReparseWritePath(LFileName);
+  if TDAIOTA.IsReadOnlyReferenceFile(LFileName) then
+    raise EDAIAccessDenied.CreateFmt('Referenzverzeichnisse sind schreibgeschützt. Die IDE kann diese Datei beim Schließen speichern: %s', [LFileName]);
+  LExtension := ExtractFileExt(LFileName);
+  if SameText(LExtension, '.dpr') or SameText(LExtension, '.dpk') or SameText(LExtension, '.dproj') then
+  begin
+    LProjectFileName := ChangeFileExt(LFileName, '.dproj');
+    TDAIOTA.RequireNoReparseWritePath(LProjectFileName);
+    TDAIOTA.RequireNoReparseWritePath(LProjectFileName + '.local');
+  end;
+end;
+
+function CloseEditorTab(const AFileName: string): TJSONObject;
+var
+  LFileName: string;
+  LClosed: Boolean;
+begin
+  if Trim(AFileName) = '' then
+    raise EArgumentException.Create('file muss einen Dateinamen enthalten.');
+  LFileName := TDAISettings.Instance.ExpandPath(AFileName);
+  LClosed := False;
+  TDAIOTA.RunOnMainThread(
+    procedure
+    var
+      LEditorViews: IOTAEditorViewServices;
+      LSource, LActiveSource: IOTASourceEditor;
+      LExpectedView, LActiveView: IOTAEditView;
+      LModule: IOTAModule;
+      LReason: string;
+      LEditorIndex: Integer;
+    begin
+      if not Supports(BorlandIDEServices, IOTAEditorViewServices, LEditorViews) then
+        raise EInvalidOperation.Create('Die IDE stellt keine Dienste für Editoransichten bereit.');
+      LSource := TDAIOTA.FindSourceEditor(LFileName);
+      if not Assigned(LSource) or (LSource.EditViewCount = 0) then
+        raise EArgumentException.CreateFmt('Für diese Datei ist kein Quelltext-Tab geöffnet: %s', [LFileName]);
+      if LSource.EditViewCount <> 1 then
+        raise EInvalidOperation.CreateFmt('Für diese Datei sind mehrere Quelltextansichten geöffnet: %s', [LFileName]);
+      LExpectedView := LSource.EditViews[0];
+      if not Assigned(LExpectedView) then
+        raise EInvalidOperation.CreateFmt('Die Editoransicht ist nicht verfügbar: %s', [LFileName]);
+
+      LSource.Show;
+      if not ActiveSource(LActiveSource, LActiveView, LReason) or
+        not TDAIOTA.SameFile(LActiveSource.FileName, LFileName) or not LExpectedView.SameView(LActiveView) then
+        raise EInvalidOperation.CreateFmt('Der geöffnete Quelltext-Tab konnte nicht eindeutig aktiviert werden: %s', [LFileName]);
+      RequireWritableEditedFile(LActiveSource);
+      LModule := TDAIOTA.FindModuleByFileName(LFileName);
+      if Assigned(LModule) then
+        for LEditorIndex := 0 to LModule.ModuleFileCount - 1 do
+          RequireWritableEditedFile(LModule.ModuleFileEditors[LEditorIndex]);
+
+      // A native close may invalidate the view and buffer interfaces.
+      LModule := nil;
+      LSource := nil;
+      LExpectedView := nil;
+      LActiveView := nil;
+      LActiveSource := nil;
+      LEditorViews.CloseActiveEditorView;
+      LSource := TDAIOTA.FindSourceEditor(LFileName);
+      LClosed := not Assigned(LSource) or (LSource.EditViewCount = 0);
+    end);
+  Result := TJSONObject.Create;
+  Result.AddPair('file', LFileName);
+  Result.AddPair('closed', TJSONBool.Create(LClosed));
 end;
 
 function ValidUTF8(const ABytes: TBytes): Boolean;

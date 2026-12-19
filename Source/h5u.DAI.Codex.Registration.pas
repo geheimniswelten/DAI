@@ -7,9 +7,12 @@
 interface
 
 uses
+  System.Classes,
   System.JSON;
 
 type
+  EDAICodexBridgeVersionMismatch = class(EInvalidOperation);
+
   TDAICodexRegistration = class sealed
   public
     class function UserProfileDirectory: string; static;
@@ -21,6 +24,7 @@ type
     class function BuildSkillContent: string; static;
     class function BuildClientConfig(const AServerName, ALauncherServerName, ARegistryRoot, AToken: string; const ALauncherArguments: TArray<string>): string; static;
     class function BridgeFileName: string; static;
+    class function BridgeVersionProblem: string; static;
     class function HostIDEExecutable: string; static;
     class function IDEProfileFromCommandLine(const ACommandLine: string): string; static;
     class function LauncherArguments(const ABrokerRegistry: Boolean = False): TArray<string>; static;
@@ -37,7 +41,6 @@ type
 implementation
 
 uses
-  System.Classes,
   System.Generics.Collections,
   System.Hash,
   System.IOUtils,
@@ -49,6 +52,7 @@ uses
   h5u.DAI.Bridge.Version,
   h5u.DAI.Clients.SafeFiles,
   h5u.DAI.Consts,
+  h5u.DAI.Localization,
   h5u.DAI.Settings;
 
 const
@@ -519,6 +523,19 @@ begin
   Result := TPath.Combine(TPath.GetDirectoryName(GetModuleName(FindHInstance(@BuildCodexBlock))), 'DAI.McpBridge.exe');
 end;
 
+class function TDAICodexRegistration.BridgeVersionProblem: string;
+begin
+  Result := Format(DAIText(
+    'Die eingetragene DAI.McpBridge.exe fehlt oder ihre Versionskennung passt nicht zum geladenen DAI (%s). ' +
+      'Package und Bridge gemeinsam bauen oder installieren.',
+    'The configured DAI.McpBridge.exe is missing or its version marker could not be matched to the loaded DAI (%s). ' +
+      'Build or install the package and bridge together.',
+    'DAI.McpBridge.exe est absent ou son identifiant de version ne correspond pas au DAI chargé (%s). ' +
+      'Compiler ou installer le paquet et la passerelle ensemble.',
+    '設定された DAI.McpBridge.exe がないか、読み込まれた DAI (%s) とバージョン識別子が一致しません。' +
+      'パッケージとブリッジを一緒にビルドまたはインストールしてください。'), [CDAIVersion]);
+end;
+
 class function TDAICodexRegistration.HostIDEExecutable: string;
 var
   LLength: DWORD;
@@ -740,7 +757,7 @@ begin
     ManagedBlockEnd + sLineBreak;
 end;
 
-function CompatibleManagedBridgeCommand(const ALine: string): Boolean;
+function CompatibleManagedBridgeCommand(const ALine: string; out ABridgeNeedsUpdate: Boolean): Boolean;
 const
   CPrefix = 'command = ';
 var
@@ -748,6 +765,7 @@ var
   LQuoted: string;
 begin
   Result := False;
+  ABridgeNeedsUpdate := False;
   if not ALine.StartsWith(CPrefix) then
     Exit;
   LQuoted := Copy(ALine, Length(CPrefix) + 1, MaxInt);
@@ -758,6 +776,7 @@ begin
     if TomlQuotedString(LJson.Value) <> LQuoted then
       Exit;
     Result := DAIBridgeVersionMatches(LJson.Value);
+    ABridgeNeedsUpdate := not Result;
   finally
     LJson.Free;
   end;
@@ -796,7 +815,7 @@ begin
   end;
 end;
 
-function ManagedCodexConfigCurrent(const AConfig, AWithoutManaged, AManagedConfig: string; const AFirstPosition: Integer): Boolean;
+function ManagedCodexConfigCurrent(const AConfig, AWithoutManaged, AManagedConfig: string; const AFirstPosition: Integer; out ABridgeNeedsUpdate: Boolean): Boolean;
 var
   LActual, LExpected: TStringList;
   LExpectedLine, LLauncherHeader, LRebuilt: string;
@@ -805,10 +824,11 @@ var
   LInLauncher: Boolean;
 begin
   Result := False;
-  // Confirm exactly one intact owned block. Keep marker, line-ending and unrelated-edit checks as before.
+  ABridgeNeedsUpdate := False;
+  // Confirm exactly one intact owned block even if a TOML writer changed the line endings.
   LRebuilt := AWithoutManaged;
   Insert(ManagedBlockBegin + sLineBreak + AManagedConfig + ManagedBlockEnd + sLineBreak, LRebuilt, AFirstPosition);
-  if LRebuilt <> AConfig then
+  if LRebuilt.Replace(#13#10, #10) <> AConfig.Replace(#13#10, #10) then
     Exit;
 
   LActual := TStringList.Create;
@@ -816,6 +836,9 @@ begin
   try
     LActual.Text := AManagedConfig;
     LExpected.Text := ManagedCodexConfig(BuildCodexBlock);
+    for LIndex := LActual.Count - 1 downto 0 do
+      if LActual[LIndex].Trim = '' then
+        LActual.Delete(LIndex);
     if LActual.Count <> LExpected.Count then
       Exit;
     LLauncherHeader := '[mcp_servers.' + TDAICodexRegistration.LauncherServerName + ']';
@@ -827,7 +850,7 @@ begin
         LInLauncher := True;
       if LExpectedLine.StartsWith('command = ') then
       begin
-        if not CompatibleManagedBridgeCommand(LActual[LIndex]) then
+        if not CompatibleManagedBridgeCommand(LActual[LIndex], ABridgeNeedsUpdate) then
           Exit;
       end
       else if LInLauncher and TDAISettings.Instance.UseSharedConnectionSettings and LExpectedLine.StartsWith('args = ') then
@@ -879,6 +902,16 @@ const
   CRegexRestrictions = '- RegEx nutzen Unicode-Klassen; `\G` und `(*SKIP)`/`(*COMMIT)`/`(*PRUNE)`/`(*THEN)` werden ausdrücklich abgewiesen.';
   CToolsAPIExample = '- Beispiel ToolsAPI: `source_search` mit `{"query":"IOTADebuggerServices","scope":"references",' +
     '"directory":"%BDS%\\source\\ToolsAPI","file_patterns":["*.pas"],"whole_word":true}`.';
+  CFormEventInstructions =
+    '- Ereignisse wie `OnClick` zuerst mit `form_component_properties` lesen. `display_value` zeigt die aktuelle Zuweisung. ' +
+    'Soll der zugewiesene Handler nur erweitert werden, bearbeite direkt dessen PAS-Rumpf.' + sLineBreak +
+    '- Ereignisse bevorzugt im geladenen Designer mit `form_component_set_property` zuweisen. Gib den Methodennamen als String `value` an, ' +
+    'etwa `Button1Click` für `OnClick` von `Button1`. Bei einem freien Ereignis kann der Standardeditor Deklaration und Rumpf für einen neuen Namen ' +
+    'in PAS anlegen.' + sLineBreak +
+    '- Ein neuer Name bei einem bereits belegten Ereignis kann den bisherigen Handler umbenennen. Lies nach der Zuweisung den PAS-Puffer ' +
+    'mit `file_read` erneut, prüfe Deklaration und Implementierung und ergänze den Rumpf per `file_write` mit dem aktuellen Hash.' + sLineBreak +
+    '- Bei Zuweisung im DFM/FMX-Text muss die Methode mit passender Signatur bereits in der Formularklasse deklariert und implementiert sein. ' +
+    'Lege sie zuerst in PAS an und trage erst danach den Methodennamen im Formulartext ein.';
 begin
   Result := Format(
     {$IF CompilerVersion >= 36.0}  // Delphi 12+
@@ -911,13 +944,13 @@ begin
     - Kein sichtbarer Editor-Tab bedeutet nicht ungeladen. Geladene Projektgruppen umfassen GROUPPROJ/BDSGROUP/BPG, geladene Projekte ihre DPROJ sowie DPR/DPK.
     - Zu einem geladenen Formularmodul gehören PAS und DFM/FMX gemeinsam, in beide Richtungen, auch ohne sichtbaren Code- oder Designer-Tab.
     - Andere Projektmitglieder sind nicht allein wegen ihrer Projektzugehörigkeit geladen; `project_files_list` ist keine Liste geladener Dateien.
-    - Geladene Dateien ausschließlich über DAI/ToolsAPI im vorhandenen Editor-/Designerzustand bearbeiten; ungespeicherte Puffer sind maßgeblich.
+    - Geladene Dateien möglichst über DAI/ToolsAPI im vorhandenen Editor-/Designerzustand bearbeiten; ungespeicherte Puffer sind maßgeblich.
     - Geladene DPR/DPK bei Bedarf mit `file_open` im IDE-Codeeditor öffnen, dann mit `file_read`/`file_write` den aktuellen Textpuffer bearbeiten.
     - Vorhandene Benutzeränderungen weder ungefragt mitspeichern noch verwerfen; keine ältere Datenträgerdatei über einen aktuellen IDE-Puffer schreiben.
-    - Projektoptionen mit `project_options_read` lesen und ausschließlich über `project_option_set`/`project_option_remove` ändern, nicht per DPROJ-XML.
-    - Geladene Dateien niemals zusätzlich direkt auf dem Datenträger ändern; fehlender Textpuffer oder fehlende OTA-Operation sind kein Ausweichgrund.
-    - Direkte Dateibearbeitung nur bei nachweislich geschlossener Datei oder beendeten betroffenen IDEs; DAI offline bedeutet nicht IDE beendet.
-    - Bei unbekanntem Ladezustand erst klären und keine externe Schreibänderung ausführen; unerreichbares DAI ist keine Schreibfreigabe.
+    - Projektoptionen mit `project_options_read` lesen und bevorzugt über `project_option_set`/`project_option_remove` ändern.
+    - Ausweichweg bei unerreichbarem DAI, geschlossener Datei oder fehlender Operation: direkte Dateibearbeitung.
+      Einschränkung nennen und bekannte offene/ungespeicherte Puffer schützen.
+    - Einen unbekannten Ladezustand nicht als geschlossen ausgeben; DAI offline bedeutet nicht IDE beendet.
     - Die IDE allein für diese Prüfung nicht ungefragt starten.
 
     ## IDE starten und beenden
@@ -959,17 +992,16 @@ begin
     - Lese vor Änderungen mit `file_read` (`file`, `interfaces_only: false`, `maximum_characters: 0`) den vollständigen aktuellen Inhalt.
     - Prüfe `source`, `content_complete` und `truncated`; Änderungen müssen auf dem vollständigen aktuellen Inhalt beruhen.
     - `sha256` beschreibt den vollständigen aktuellen Inhalt, auch wenn `implementation_omitted` oder `truncated` nur eine Teilansicht liefern.
-    - Für kleine Änderungen `file_edit` verwenden: `file`, `expected_sha256`, `edits` mit `old_text`/`new_text` und optional `save`.
-    - Jeder nichtleere `old_text` muss im gelesenen Original genau einmal vorkommen; mit eindeutigen Kontextzeilen verankern.
-    - Alle Ersetzungen beziehen sich auf dasselbe Original und dürfen sich nicht überschneiden; Einfügen mit Kontext, Löschen mit leerem `new_text`.
-    - `file_write` bleibt für vollständigen `content` verfügbar; es erwartet ebenfalls `expected_sha256` und optional `save`.
+    - Textänderungen mit vollständigem `content` über `file_write` und `expected_sha256` ausführen; `save` nur im beauftragten Umfang setzen.
     - Auch bei `file_write` ändert DAI im IDE-Puffer nur die ermittelten Unterschiede über einen gemeinsamen Undo-fähigen Writer.
     - Vorhandene Schlussleerzeilen bei Änderungen erhalten; die Anzahl abschließender Zeilenumbrüche nur auf ausdrücklichen Auftrag ändern.
     - Bei `.pas` prüft DAI vor dem Ersetzen echte Unit-, Interface-/Implementation-Abschnitte und abschließendes `end.`; der Compiler prüft die Syntax.
     - Bei einem Hashkonflikt erneut lesen und die Änderung auf den aktuellen Inhalt anwenden. Prüfe danach `target`, `saved` und `sha256`.
     - Geöffnete Dateien werden im Undo-fähigen Editorpuffer geändert; `save: false` lässt Änderungen ungespeichert.
     - Für geschlossene Dateien erfordert Schreiben `save: true`; `save: false` darf nie stillschweigend auf den Datenträger schreiben.
-    - `file_open`, `file_activate` und `file_close` erwarten `file`; beim Schließen kann Delphi einen Speicherdialog anzeigen.
+    - `file_open` und `file_activate` erwarten `file`.
+    - `editor_tab_close` schließt nur den angegebenen Editor-Tab. `file_close` entlädt das Modul oder Projekt.
+      Bei gespeicherter Gruppenmitgliedschaft schließt es die Gruppe. Delphi kann beim Schließen einen Speicherdialog anzeigen.
     - `file_open` und `file_activate` akzeptieren optional `line` und `column` (visuelle Editorspalte), beide ab 1. Ohne Spalte gilt 1.
     - Wenn du im Chat eine Delphi-Quellstelle zeigst, bevorzuge bei aktivem DAI den Delphi-Editor. Springe vor der Antwort zur wichtigsten Stelle.
     - Nutze dazu `file_open` mit absolutem Dateipfad und `line` (ab 1), wenn das Tool den Parameter anbietet. Delphi öffnet die Unit bei Bedarf.
@@ -1070,8 +1102,10 @@ begin
     - `form_components_select`: components ist eine Liste vorhandener Namen; add_to_selection erweitert, focus ist standardmäßig true.
     - `form_component_properties`: component und optional properties lesen auch verschachtelte Pfade wie Font.Size.
     - `form_component_set_property`: component/property/value setzen über den offiziellen Propertyeditor; Name darüber ändern, keine native Name-Zuweisung.
+    %s
     - `form_component_move`: component mit x/y/width/height und optional parent/parent_mode verschieben; fehlende Werte bleiben erhalten.
     - `form_palette_list`: query/category filtern registrierte Klassen; include_unavailable ergänzt deaktivierte Einträge, maximum_results ist 500.
+    - `ide_images_list`: PNG-Bilder als Base64. source ist palette oder actions. query filtert Namen, bei Komponenten auch Unit.Klasse. Höchstens 32 Bilder je Abruf.
     - `form_component_create`: class_name aus der Palette über CreateComponent einfügen; optional name, Parent, Integerposition/-größe und select.
     - `form_component_delete`: component nativ samt untergeordneten Komponenten löschen; Root und geerbte Komponenten sind geschützt. Speichert nicht.
     - parent wählt explizit; parent_mode ist explicit/selected/selected_parent/root. Create nutzt selected mit Containerfallback, Move behält sonst den Parent.
@@ -1081,7 +1115,7 @@ begin
     - Beim Erzeugen/Umbenennen tatsächlichen Namen prüfen; source_declaration_verified: false bedeutet keine unabhängig bestätigte Pascal-Feldsynchronisierung.
     - DFM/FMX möglichst mit `form_component_create`, `form_component_delete`, `form_component_set_property` und `form_component_move` bearbeiten.
     - Für unterstützte Operationen diese nativen Designerwerkzeuge bevorzugen; Computer Use nur, wenn das passende DAI-Werkzeug fehlt.
-    - Formulartext nur für dort nicht unterstützte Änderungen und ausschließlich im IDE-Textpuffer mit `file_read`/`file_edit`/`file_write` bearbeiten.
+    - Formulartext nur für dort nicht unterstützte Änderungen und ausschließlich im IDE-Textpuffer mit `file_read`/`file_write` bearbeiten.
     - Delphi entscheidet beim Speichern über die Codierung; Designerobjekte nicht frei erfinden.
     - `form_show_as_text` schaltet normalerweise den vorhandenen PAS-Editor-Tab auf DFM-/FMX-Text um; standardmäßig gibt es keine getrennten PAS-/DFM-Tabs.
     - Das ist erwartetes IDE-Verhalten. Nach dem Wechsel die gewünschte DFM-/FMX-Datei über den vollständigen Pfad erneut mit `file_read` lesen.
@@ -1194,13 +1228,13 @@ begin
     '- Kein sichtbarer Editor-Tab bedeutet nicht ungeladen. Geladene Projektgruppen umfassen GROUPPROJ/BDSGROUP/BPG, geladene Projekte ihre DPROJ sowie DPR/DPK.' + sLineBreak +
     '- Zu einem geladenen Formularmodul gehören PAS und DFM/FMX gemeinsam, in beide Richtungen, auch ohne sichtbaren Code- oder Designer-Tab.' + sLineBreak +
     '- Andere Projektmitglieder sind nicht allein wegen ihrer Projektzugehörigkeit geladen; `project_files_list` ist keine Liste geladener Dateien.' + sLineBreak +
-    '- Geladene Dateien ausschließlich über DAI/ToolsAPI im vorhandenen Editor-/Designerzustand bearbeiten; ungespeicherte Puffer sind maßgeblich.' + sLineBreak +
+    '- Geladene Dateien möglichst über DAI/ToolsAPI im vorhandenen Editor-/Designerzustand bearbeiten; ungespeicherte Puffer sind maßgeblich.' + sLineBreak +
     '- Geladene DPR/DPK bei Bedarf mit `file_open` im IDE-Codeeditor öffnen, dann mit `file_read`/`file_write` den aktuellen Textpuffer bearbeiten.' + sLineBreak +
     '- Vorhandene Benutzeränderungen weder ungefragt mitspeichern noch verwerfen; keine ältere Datenträgerdatei über einen aktuellen IDE-Puffer schreiben.' + sLineBreak +
-    '- Projektoptionen mit `project_options_read` lesen und ausschließlich über `project_option_set`/`project_option_remove` ändern, nicht per DPROJ-XML.' + sLineBreak +
-    '- Geladene Dateien niemals zusätzlich direkt auf dem Datenträger ändern; fehlender Textpuffer oder fehlende OTA-Operation sind kein Ausweichgrund.' + sLineBreak +
-    '- Direkte Dateibearbeitung nur bei nachweislich geschlossener Datei oder beendeten betroffenen IDEs; DAI offline bedeutet nicht IDE beendet.' + sLineBreak +
-    '- Bei unbekanntem Ladezustand erst klären und keine externe Schreibänderung ausführen; unerreichbares DAI ist keine Schreibfreigabe.' + sLineBreak +
+    '- Projektoptionen mit `project_options_read` lesen und bevorzugt über `project_option_set`/`project_option_remove` ändern.' + sLineBreak +
+    '- Ausweichweg bei unerreichbarem DAI, geschlossener Datei oder fehlender Operation: direkte Dateibearbeitung.' + sLineBreak +
+    '  Einschränkung nennen und bekannte offene/ungespeicherte Puffer schützen.' + sLineBreak +
+    '- Einen unbekannten Ladezustand nicht als geschlossen ausgeben; DAI offline bedeutet nicht IDE beendet.' + sLineBreak +
     '- Die IDE allein für diese Prüfung nicht ungefragt starten.' + sLineBreak +
     '' + sLineBreak +
     '## IDE starten und beenden' + sLineBreak +
@@ -1242,17 +1276,16 @@ begin
     '- Lese vor Änderungen mit `file_read` (`file`, `interfaces_only: false`, `maximum_characters: 0`) den vollständigen aktuellen Inhalt.' + sLineBreak +
     '- Prüfe `source`, `content_complete` und `truncated`; Änderungen müssen auf dem vollständigen aktuellen Inhalt beruhen.' + sLineBreak +
     '- `sha256` beschreibt den vollständigen aktuellen Inhalt, auch wenn `implementation_omitted` oder `truncated` nur eine Teilansicht liefern.' + sLineBreak +
-    '- Für kleine Änderungen `file_edit` verwenden: `file`, `expected_sha256`, `edits` mit `old_text`/`new_text` und optional `save`.' + sLineBreak +
-    '- Jeder nichtleere `old_text` muss im gelesenen Original genau einmal vorkommen; mit eindeutigen Kontextzeilen verankern.' + sLineBreak +
-    '- Alle Ersetzungen beziehen sich auf dasselbe Original und dürfen sich nicht überschneiden; Einfügen mit Kontext, Löschen mit leerem `new_text`.' + sLineBreak +
-    '- `file_write` bleibt für vollständigen `content` verfügbar; es erwartet ebenfalls `expected_sha256` und optional `save`.' + sLineBreak +
+    '- Textänderungen mit vollständigem `content` über `file_write` und `expected_sha256` ausführen; `save` nur im beauftragten Umfang setzen.' + sLineBreak +
     '- Auch bei `file_write` ändert DAI im IDE-Puffer nur die ermittelten Unterschiede über einen gemeinsamen Undo-fähigen Writer.' + sLineBreak +
     '- Vorhandene Schlussleerzeilen bei Änderungen erhalten; die Anzahl abschließender Zeilenumbrüche nur auf ausdrücklichen Auftrag ändern.' + sLineBreak +
     '- Bei `.pas` prüft DAI vor dem Ersetzen echte Unit-, Interface-/Implementation-Abschnitte und abschließendes `end.`; der Compiler prüft die Syntax.' + sLineBreak +
     '- Bei einem Hashkonflikt erneut lesen und die Änderung auf den aktuellen Inhalt anwenden. Prüfe danach `target`, `saved` und `sha256`.' + sLineBreak +
     '- Geöffnete Dateien werden im Undo-fähigen Editorpuffer geändert; `save: false` lässt Änderungen ungespeichert.' + sLineBreak +
     '- Für geschlossene Dateien erfordert Schreiben `save: true`; `save: false` darf nie stillschweigend auf den Datenträger schreiben.' + sLineBreak +
-    '- `file_open`, `file_activate` und `file_close` erwarten `file`; beim Schließen kann Delphi einen Speicherdialog anzeigen.' + sLineBreak +
+    '- `file_open` und `file_activate` erwarten `file`.' + sLineBreak +
+    '- `editor_tab_close` schließt nur den angegebenen Editor-Tab. `file_close` entlädt das Modul oder Projekt.' + sLineBreak +
+    '  Bei gespeicherter Gruppenmitgliedschaft schließt es die Gruppe. Delphi kann beim Schließen einen Speicherdialog anzeigen.' + sLineBreak +
     '- `file_open` und `file_activate` akzeptieren optional `line` und `column` (visuelle Editorspalte), beide ab 1. Ohne Spalte gilt 1.' + sLineBreak +
     '- Wenn du im Chat eine Delphi-Quellstelle zeigst, bevorzuge bei aktivem DAI den Delphi-Editor. Springe vor der Antwort zur wichtigsten Stelle.' + sLineBreak +
     '- Nutze dazu `file_open` mit absolutem Dateipfad und `line` (ab 1), wenn das Tool den Parameter anbietet. Delphi öffnet die Unit bei Bedarf.' + sLineBreak +
@@ -1353,8 +1386,11 @@ begin
     '- `form_component_properties`: component und optional properties lesen auch verschachtelte Pfade wie Font.Size.' + sLineBreak +
     '- `form_component_set_property`: component/property/value setzen über den offiziellen Propertyeditor; ' +
     'Name darüber ändern, keine native Name-Zuweisung.' + sLineBreak +
+    '%s' + sLineBreak +
     '- `form_component_move`: component mit x/y/width/height und optional parent/parent_mode verschieben; fehlende Werte bleiben erhalten.' + sLineBreak +
     '- `form_palette_list`: query/category filtern registrierte Klassen; include_unavailable ergänzt deaktivierte Einträge, maximum_results ist 500.' + sLineBreak +
+    '- `ide_images_list`: PNG-Bilder als Base64. source ist palette oder actions. query filtert Namen, ' +
+    'bei Komponenten auch Unit.Klasse. Höchstens 32 Bilder je Abruf.' + sLineBreak +
     '- `form_component_create`: class_name aus der Palette über CreateComponent einfügen; optional name, Parent, Integerposition/-größe und select.' + sLineBreak +
     '- `form_component_delete`: component nativ samt untergeordneten Komponenten löschen; Root und geerbte Komponenten sind geschützt. Speichert nicht.' + sLineBreak +
     '- parent wählt explizit; parent_mode ist explicit/selected/selected_parent/root. ' +
@@ -1369,7 +1405,7 @@ begin
     'keine unabhängig bestätigte Pascal-Feldsynchronisierung.' + sLineBreak +
     '- DFM/FMX möglichst mit `form_component_create`, `form_component_delete`, `form_component_set_property` und `form_component_move` bearbeiten.' + sLineBreak +
     '- Für unterstützte Operationen diese nativen Designerwerkzeuge bevorzugen; Computer Use nur, wenn das passende DAI-Werkzeug fehlt.' + sLineBreak +
-    '- Formulartext nur für dort nicht unterstützte Änderungen und ausschließlich im IDE-Textpuffer mit `file_read`/`file_edit`/`file_write` bearbeiten.' + sLineBreak +
+    '- Formulartext nur für dort nicht unterstützte Änderungen und ausschließlich im IDE-Textpuffer mit `file_read`/`file_write` bearbeiten.' + sLineBreak +
     '- Delphi entscheidet beim Speichern über die Codierung; Designerobjekte nicht frei erfinden.' + sLineBreak +
     '- `form_show_as_text` schaltet normalerweise den vorhandenen PAS-Editor-Tab auf DFM-/FMX-Text um; standardmäßig gibt es keine getrennten ' +
     'PAS-/DFM-Tabs.' + sLineBreak +
@@ -1451,7 +1487,7 @@ begin
     ,
     {$IFEND}
     [CDAISkillDirectoryName, CSkillDescription, CDAISkillMarker, CBeforeFileChanges,
-      CBeforeScripts, CRegexRestrictions, CToolsAPIExample]);
+      CBeforeScripts, CRegexRestrictions, CToolsAPIExample, CFormEventInstructions]);
 end;
 
 class function TDAICodexRegistration.UserProfileDirectory: string;
@@ -1493,10 +1529,14 @@ var
   LOriginalConfig: string;
   LOriginalSkill: string;
   LSkillExists: Boolean;
+  LBridgeFileName: string;
 begin
   try
-    if not TFile.Exists(BridgeFileName) then
+    LBridgeFileName := BridgeFileName;
+    if not TFile.Exists(LBridgeFileName) then
       raise EInvalidOperation.Create('DAI.McpBridge.exe fehlt neben dem DAI-Package; den Launcher zuerst bauen bzw. installieren.');
+    if not DAIBridgeVersionMatches(LBridgeFileName) then
+      raise EDAICodexBridgeVersionMismatch.Create(BridgeVersionProblem);
     TDAISettings.Instance.Save;
     LConfigFileName := CodexConfigFileName;
     LConfigExists := TFile.Exists(LConfigFileName);
@@ -1562,6 +1602,7 @@ var
   LRegistered: Boolean;
   LLauncherRegistered: Boolean;
   LNeedsUpdate: Boolean;
+  LBridgeNeedsUpdate: Boolean;
   LFirstManagedPosition: Integer;
 begin
   TDAISettings.Instance.RefreshConnectionSettings;
@@ -1588,6 +1629,7 @@ begin
   Result.AddPair('codex_home', CodexHomeDirectory);
   LLauncherRegistered := False;
   LNeedsUpdate := False;
+  LBridgeNeedsUpdate := False;
   try
     LWithoutManaged := RemoveManagedBlock(LConfig, LFirstManagedPosition);
     LRegistered := LWithoutManaged <> LConfig;
@@ -1596,7 +1638,7 @@ begin
       // Inspect only the active scope's removed owned block; other scopes or unmarked entries cannot look owned.
       LManagedConfig := ManagedCodexConfig(LConfig);
       LLauncherRegistered := HasDaiConfigSection(LManagedConfig, LauncherServerName);
-      LNeedsUpdate := not ManagedCodexConfigCurrent(LConfig, LWithoutManaged, LManagedConfig, LFirstManagedPosition);
+      LNeedsUpdate := not ManagedCodexConfigCurrent(LConfig, LWithoutManaged, LManagedConfig, LFirstManagedPosition, LBridgeNeedsUpdate);
     end;
   except
     on E: EInvalidOperation do
@@ -1610,6 +1652,7 @@ begin
   Result.AddPair('codex_entry_registered', TJSONBool.Create(LRegistered));
   Result.AddPair('launcher_entry_registered', TJSONBool.Create(LLauncherRegistered));
   Result.AddPair('needs_update', TJSONBool.Create(LNeedsUpdate));
+  Result.AddPair('bridge_needs_update', TJSONBool.Create(LBridgeNeedsUpdate));
   Result.AddPair('bridge_path', BridgeFileName);
   Result.AddPair('bridge_exists', TJSONBool.Create(TFile.Exists(BridgeFileName)));
   Result.AddPair('transport', 'stdio');

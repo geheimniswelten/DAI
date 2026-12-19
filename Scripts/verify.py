@@ -15,6 +15,7 @@ MAX_LINE_LENGTH = 180
 
 REQUIRED_TOOLS = {
     "editor_context",
+    "editor_tab_close",
     "ide_ai_status",
     "project_tools_list",
     "project_tool_call",
@@ -44,6 +45,7 @@ REQUIRED_TOOLS = {
     "form_component_create",
     "form_component_delete",
     "form_palette_list",
+    "ide_images_list",
     "debugger_status",
     "debugger_processes_list",
     "debugger_process_load",
@@ -1060,7 +1062,7 @@ def supported_windows_property_text(dproj: str) -> str:
 
 
 def check_version_consistency(errors: list[str]) -> None:
-    expected = "1.2.42"
+    expected = "1.2.43"
     consts = read_project_text(SOURCE / "h5u.DAI.Consts.pas")
     dproj = read_project_text(PROJECTS / "DAI.dproj")
     test_client = read_project_text(ROOT / "Test-MCP.ps1")

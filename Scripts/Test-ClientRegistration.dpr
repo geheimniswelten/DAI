@@ -57,6 +57,9 @@ var
   LSkill: string;
 begin
   LSkill := TDAICodexRegistration.BuildSkillContent;
+  Check((Pos('Ereignisse bevorzugt im geladenen Designer mit `form_component_set_property` zuweisen', LSkill) > 0) and
+    (Pos('Lege sie zuerst in PAS an und trage erst danach den Methodennamen im Formulartext ein', LSkill) > 0),
+    'skill describes designer event assignment and PAS-first fallback');
   Check(Pos('`ide_status`, `open_files_list` und `projects_list` abgleichen', LSkill) > 0, 'skill requires complete IDE/project inventory');
   Check(Pos('Kein sichtbarer Editor-Tab bedeutet nicht ungeladen', LSkill) > 0, 'skill separates loaded files from visible tabs');
   Check(Pos('GROUPPROJ/BDSGROUP/BPG', LSkill) > 0, 'skill includes loaded project groups');
@@ -71,18 +74,18 @@ begin
     (Pos('`project_resource_update`', LSkill) > 0) and (Pos('`project_resource_remove`', LSkill) > 0),
     'skill describes all four project resource tools');
   Check((Pos('`SHORTCUT_TEST`', LSkill) > 0) and (Pos('`MAINICON`', LSkill) > 0), 'skill describes additional shortcut icons');
-  Check(Pos('ausschließlich über `project_option_set`/`project_option_remove` ändern, nicht per DPROJ-XML', LSkill) > 0,
-    'skill requires ToolsAPI project option changes');
-  Check(Pos('Geladene Dateien niemals zusätzlich direkt auf dem Datenträger ändern', LSkill) > 0, 'skill prohibits a second external write');
-  Check(Pos('fehlender Textpuffer oder fehlende OTA-Operation sind kein Ausweichgrund', LSkill) > 0, 'skill prohibits missing-operation fallback');
-  Check(Pos('nur bei nachweislich geschlossener Datei oder beendeten betroffenen IDEs', LSkill) > 0, 'skill requires evidence before external writes');
-  Check(Pos('Bei unbekanntem Ladezustand erst klären und keine externe Schreibänderung ausführen', LSkill) > 0, 'skill protects unknown loaded state');
+  Check(Pos('bevorzugt über `project_option_set`/`project_option_remove` ändern', LSkill) > 0,
+    'skill prefers ToolsAPI project option changes');
+  Check(Pos('Ausweichweg bei unerreichbarem DAI, geschlossener Datei oder fehlender Operation', LSkill) > 0,
+    'skill permits the agreed fallback cases');
+  Check(Pos('bekannte offene/ungespeicherte Puffer schützen', LSkill) > 0, 'skill protects known loaded buffers');
+  Check(Pos('unbekannten Ladezustand nicht als geschlossen ausgeben', LSkill) > 0, 'skill does not assume an unknown state is closed');
   Check(Pos('DAI offline bedeutet nicht IDE beendet', LSkill) > 0, 'skill distinguishes DAI reachability and IDE lifetime');
-  Check(Pos('unerreichbares DAI ist keine Schreibfreigabe', LSkill) > 0, 'skill prohibits offline fallback');
+  Check(Pos('vollständigem `content` über `file_write` und `expected_sha256`', LSkill) > 0,
+    'skill requires full-content writes with the current hash');
   Check(Pos('Benutzeränderungen weder ungefragt mitspeichern noch verwerfen', LSkill) > 0, 'skill protects existing user buffers');
   Check(LSkill.Contains('`dai_instances_list`') and LSkill.Contains('`instance_id`') and
     LSkill.Contains('`dai_target_tools`'), 'skill describes live routing and the offline tool catalog');
-  Check(Pos('Ausweichweg bei unerreichbarem DAI', LSkill) = 0, 'skill removes the previous unsafe fallback advice');
 end;
 
 procedure CheckLauncherVersion(const AArguments: TJSONArray; const AName: string);
@@ -1142,15 +1145,21 @@ end;
 
 procedure AlternateBridgeRegistrationTests;
 var
-  LBridge, LOtherBridge, LOldCodexHome, LPath, LConfig, LAlternateConfig: string;
-  LStatus: TJSONObject;
+  LBridge, LOtherBridge, LOldCodexHome, LPath, LConfig, LAlternateConfig, LLfConfig: string;
+  LSkillPath, LConfigHash, LSkillHash, LMessage: string;
+  LSkillBytes: TBytes;
+  LResult, LClient: TJSONObject;
   LExpectedLauncher, LOtherLauncher: TArray<string>;
 
-  procedure CheckStatus(const AExpected: Boolean; const AName: string);
+  procedure CheckStatus(const AExpectedUpdate, AExpectedBridgeUpdate: Boolean; const AName: string);
+  var
+    LStatus: TJSONObject;
   begin
     LStatus := TDAICodexRegistration.Status;
     try
-      Check(LStatus.GetValue<Boolean>('needs_update') = AExpected, AName);
+      Check(LStatus.GetValue<Boolean>('codex_entry_registered'), AName + ' retains marker ownership');
+      Check(LStatus.GetValue<Boolean>('needs_update') = AExpectedUpdate, AName);
+      Check(LStatus.GetValue<Boolean>('bridge_needs_update') = AExpectedBridgeUpdate, AName + ' bridge status');
     finally
       LStatus.Free;
     end;
@@ -1171,7 +1180,14 @@ begin
       'command = ' + QuotedFixtureValue(LOtherBridge), [rfReplaceAll]);
     Check(LAlternateConfig <> LConfig, 'registered command paths actually differ from the adjacent bridge');
     TFile.WriteAllText(LPath, LAlternateConfig, TEncoding.UTF8);
-    CheckStatus(False, 'compatible bridge in another directory is current');
+    CheckStatus(False, False, 'compatible bridge in another directory is current');
+    LLfConfig := StringReplace(LAlternateConfig, sLineBreak, #10, [rfReplaceAll]);
+    TFile.WriteAllText(LPath, LLfConfig, TEncoding.UTF8);
+    CheckStatus(False, False, 'LF line endings keep the managed block current');
+    TFile.WriteAllText(LPath, StringReplace(LLfConfig, #10 + 'enabled = true' + #10,
+      #10 + 'enabled = true' + #10#10, [rfReplaceAll]), TEncoding.UTF8);
+    CheckStatus(False, False, 'blank lines keep the managed block current');
+    TFile.WriteAllText(LPath, LAlternateConfig, TEncoding.UTF8);
     LExpectedLauncher := TDAICodexRegistration.LauncherArguments(True);
     LOtherLauncher := Copy(LExpectedLauncher);
     LOtherLauncher[4] := TPath.Combine(GRoot, 'another bridge\bds.exe');
@@ -1187,16 +1203,41 @@ begin
       'shared launcher must keep the configured endpoint');
     TFile.Delete(LBridge);
     try
-      CheckStatus(False, 'missing adjacent bridge does not invalidate the registered alternate');
+      CheckStatus(False, False, 'missing adjacent bridge does not invalidate the registered alternate');
     finally
       CopyBridgeFixture(LBridge);
     end;
     TFile.WriteAllText(LOtherBridge, CDAIVersion, TEncoding.UTF8);
-    CheckStatus(True, 'same version text without native STDIO metadata needs an update');
+    CheckStatus(True, True, 'same version text without native STDIO metadata needs an update');
     CopyBridgeFixture(LOtherBridge);
     TFile.WriteAllText(LPath, StringReplace(LAlternateConfig, 'args = ["--stdio"]',
       'args = ["--url"]', []), TEncoding.UTF8);
-    CheckStatus(True, 'alternate path does not hide a changed transport');
+    CheckStatus(True, False, 'alternate path does not hide a changed transport');
+
+    LConfigHash := THashSHA2.GetHashStringFromFile(LPath);
+    LSkillPath := TDAICodexRegistration.SkillFileName;
+    LSkillBytes := TFile.ReadAllBytes(LSkillPath);
+    try
+      TFile.WriteAllBytes(LSkillPath, LSkillBytes + TEncoding.UTF8.GetBytes('Historical skill text.' + sLineBreak));
+      LSkillHash := THashSHA2.GetHashStringFromFile(LSkillPath);
+      TFile.WriteAllText(LBridge, CDAIVersion, TEncoding.UTF8);
+      LResult := TDAIClientRegistration.RegisterFiles('codex');
+      try
+        Check(ClientStatus(LResult) = 'error', 'Codex rejects an incompatible adjacent bridge before registering');
+        LClient := TJSONObject(TJSONArray(LResult.GetValue('clients')).Items[0]);
+        LMessage := LClient.GetValue<string>('message');
+        Check(LMessage.Contains('DAI.McpBridge.exe') and LMessage.Contains(CDAIVersion),
+          'Codex bridge error identifies the helper and expected version');
+        Check(not LMessage.Contains(TDAISettings.Instance.Token), 'Codex bridge error excludes credentials');
+      finally
+        LResult.Free;
+      end;
+      Check(THashSHA2.GetHashStringFromFile(LPath) = LConfigHash, 'incompatible adjacent bridge preserves Codex config bytes');
+      Check(THashSHA2.GetHashStringFromFile(LSkillPath) = LSkillHash, 'incompatible adjacent bridge preserves Codex skill bytes');
+    finally
+      CopyBridgeFixture(LBridge);
+      TFile.WriteAllBytes(LSkillPath, LSkillBytes);
+    end;
   finally
     SetEnvironmentVariable('CODEX_HOME', PChar(LOldCodexHome));
   end;

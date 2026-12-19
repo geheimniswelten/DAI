@@ -1,5 +1,13 @@
 # Änderungsprotokoll
 
+## 1.2.43
+
+- `editor_tab_close` schließt einzelne Editor-Tabs. `file_close` kann jetzt auch Projekte und Projektgruppen entladen.
+- Der Codex-Skill und die MCP-Werkzeugbeschreibungen erklären die native Zuweisung von Ereignissen und die Reihenfolge PAS vor DFM/FMX bei Textbearbeitung.
+- `ide_images_list` liest vorhandene Icons registrierter Palettenkomponenten und IDE-Aktionen anhand ihrer Namen als PNG.
+- DAI prüft die Bridge-Version vor Änderungen an der Codex-Registrierung. Eine fehlende oder unpassende Bridge erhält eine eigene Meldung.
+- Der Codex-Registrierungsstatus akzeptiert LF-Zeilenenden und zusätzliche Leerzeilen in vollständigen DAI-Blöcken.
+
 ## 1.2.42
 
 - Die Vorabprüfung für IDE-Builds löst benutzerdefinierte Delphi-Umgebungsvariablen und Projektmakros wie `$(MainSource)` in den Ausgabepfaden auf. Unauflösbare Ausgabepfade werden weiterhin vor dem Build gemeldet.

@@ -765,6 +765,8 @@ begin
       Result.AddPair('codex', LCodex);
       if LCodex.TryGetValue<string>('codex_registration_error', LCodexError) then
         SetStatus(Result, 'conflict', LCodexError, False)
+      else if LCodexRegistered and LCodex.GetValue<Boolean>('bridge_needs_update', False) then
+        SetStatus(Result, 'needs_update', TDAICodexRegistration.BridgeVersionProblem, True)
       else if LCodexRegistered and LCodexNeedsUpdate then
         SetStatus(Result, 'needs_update', DAIText(
           'Die verwaltete Codex-Registrierung passt nicht zu ',
@@ -772,10 +774,10 @@ begin
           'L’inscription Codex gérée ne correspond pas à ',
           '管理対象の Codex 登録が ') + AClient.ServerName + '/' +
           AClient.LauncherServerName + DAIText(
-            ', Port, Token oder IDE; erneut registrieren.',
-            ', port, token or IDE; register again.',
-            ', au port, au jeton ou à l’EDI ; réinscrire.',
-            '、ポート、トークン、IDE と一致しません。再登録してください。'), True)
+          ', Port, Token oder IDE; erneut registrieren.',
+          ', port, token or IDE; register again.',
+          ', au port, au jeton ou à l’EDI ; réinscrire.',
+          '、ポート、トークン、IDE と一致しません。再登録してください。'), True)
       else if LCodexRegistered then
         SetStatus(Result, 'registered', AClient.Note, True)
       else if AAction = 'unregister' then
@@ -1014,6 +1016,8 @@ begin
       SetStatus(Result, 'conflict', E.Message, LOwned);
     on E: EDAIClientConfigFileError do
       SetStatus(Result, 'error', E.Message, LOwned);
+    on E: EDAICodexBridgeVersionMismatch do
+      SetStatus(Result, 'error', E.Message, False);
     on E: Exception do
       SetStatus(Result, 'error', DAIText(
         'Die Konfiguration konnte nicht sicher bearbeitet werden; Pfad und Schreibrechte prüfen.',

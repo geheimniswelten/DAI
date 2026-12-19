@@ -55,6 +55,7 @@ uses
   h5u.DAI.OTA.ProjectOptions,
   h5u.DAI.OTA.ProjectResources,
   h5u.DAI.OTA.Search,
+  h5u.DAI.OTA.SourceBuffer,
   h5u.DAI.OTA.Stack,
   h5u.DAI.OTA.Threads,
   h5u.DAI.Permissions.Manager,
@@ -693,7 +694,7 @@ end;
 
 class function TDAIMCPTools.CallTool(const AName: string; const AArguments: TJSONObject; const AContext: TDAIRequestContext): TJSONObject;
 var
-  LAction: string;
+  LAction, LImageSource: string;
   LIndexScope, LIndexIdentity: string;
   LIndexParameters: TJSONObject;
   LBuildFirst: Boolean;
@@ -1257,12 +1258,15 @@ begin
     Exit(TDAIProjectService.ActivateFile(LFileName, LLine, LColumn));
   end;
 
-  if SameText(AName, 'file_close') then
+  if SameText(AName, 'editor_tab_close') then
   begin
-    LFileName := ArgumentString(AArguments, 'file');
-    RequirePermission(pcProjectWrite, 'Datei in der IDE schließen', LFileName, LContext);
-    Exit(TDAIProjectService.CloseFile(LFileName));
+    LFileName := RequiredArgumentString(AArguments, 'file');
+    RequirePermission(pcProjectWrite, 'Editor-Tab schließen', LFileName, LContext);
+    Exit(CloseEditorTab(LFileName));
   end;
+
+  if SameText(AName, 'file_close') then
+    Exit(TDAIProjectService.CloseFile(RequiredArgumentString(AArguments, 'file'), LContext));
 
   if SameText(AName, 'project_file_remove') then
   begin
@@ -1297,6 +1301,17 @@ begin
     ValidateDesignerArguments(AName, AArguments);
     RequirePermission(pcReferenceRead, 'Komponenten und Kategorien der IDE-Palette lesen', '', LContext);
     Exit(TDAIPaletteService.ListComponents(AArguments));
+  end;
+
+  if SameText(AName, 'ide_images_list') then
+  begin
+    LImageSource := RequiredArgumentString(AArguments, 'source');
+    if (LImageSource <> 'palette') and (LImageSource <> 'actions') then
+      raise EArgumentException.Create('source muss palette oder actions sein.');
+    StrictArgumentString(AArguments, 'query');
+    StrictArgumentInteger(AArguments, 'maximum_results', 10, 1, 32);
+    RequirePermission(pcReferenceRead, 'Bilder der IDE-Palette oder IDE-Aktionen lesen', '', LContext);
+    Exit(TDAIPaletteService.ListImages(AArguments));
   end;
 
   if SameText(AName, 'form_components_search') or SameText(AName, 'form_components_select') or

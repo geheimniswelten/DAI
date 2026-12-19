@@ -6,10 +6,14 @@ uses
   System.JSON;
 
 type
+  TDAISavedGroupMembership = (sgmUnsaved, sgmMember, sgmAbsent, sgmUnknown);
+
   TDAIProjectSummaryService = class sealed
   public
     class function Projects: TJSONArray; static;
   end;
+
+function SavedProjectGroupMembership(const AGroupFileName, AProjectFileName: string): TDAISavedGroupMembership;
 
 implementation
 
@@ -17,6 +21,7 @@ uses
   System.Classes,
   System.IOUtils,
   System.SysUtils,
+  Winapi.Windows,
   Xml.XMLDoc,
   Xml.XMLIntf,
   ToolsAPI,
@@ -145,6 +150,127 @@ begin
   if ANode.NodeType <> ntElement then
     Exit;
   Result := (ANode.LocalName = ALocalName) and ((ANode.NamespaceURI = '') or (ANode.NamespaceURI = CMSBuildNamespace));
+end;
+
+function ProjectMembershipPath(const APath, AGroupDirectory: string): string;
+var
+  LExtension: string;
+begin
+  if (APath = '') or APath.Contains(';') or APath.Contains('*') or APath.Contains('?') then
+    Exit('');
+  Result := TargetFile(APath, AGroupDirectory);
+  LExtension := TPath.GetExtension(Result);
+  if SameText(LExtension, '.dpr') or SameText(LExtension, '.dpk') then
+    Result := ChangeFileExt(Result, '.dproj')
+  else if SameText(LExtension, '.bpr') or SameText(LExtension, '.bpk') then
+    Result := ChangeFileExt(Result, '.cbproj')
+  else if not SameText(LExtension, '.dproj') and not SameText(LExtension, '.cbproj') then
+    Result := '';
+end;
+
+function ProjectMembershipFromText(const AText, AGroupDirectory, AProjectPath: string): TDAISavedGroupMembership;
+var
+  LDocument: IXMLDocument;
+  LRoot, LGroup, LNode: IXMLNode;
+  LGroupIndex, LNodeIndex: Integer;
+  LPath: string;
+  LAmbiguous: Boolean;
+begin
+  if (Length(AText) > CDAIMaxTextFileBytes div SizeOf(Char)) or AText.ToUpper.Contains('<!DOCTYPE') then
+    Exit(sgmUnknown);
+  LDocument := NewXMLDocument;
+  LDocument.ParseOptions := [];
+  LDocument.Options := [];
+  LDocument.LoadFromXML(AText);
+  LRoot := LDocument.DocumentElement;
+  if not IsMSBuildNode(LRoot, 'Project') or LRoot.HasAttribute('Sdk') then
+    Exit(sgmUnknown);
+
+  LAmbiguous := False;
+  for LGroupIndex := 0 to LRoot.ChildNodes.Count - 1 do
+  begin
+    LGroup := LRoot.ChildNodes[LGroupIndex];
+    if IsMSBuildNode(LGroup, 'ItemGroup') then
+    begin
+      for LNodeIndex := 0 to LGroup.ChildNodes.Count - 1 do
+      begin
+        LNode := LGroup.ChildNodes[LNodeIndex];
+        if not IsMSBuildNode(LNode, 'Projects') then
+        begin
+          if LNode.NodeType = ntElement then
+            LAmbiguous := True;
+          Continue;
+        end;
+        LPath := '';
+        if LNode.HasAttribute('Include') then
+          LPath := ProjectMembershipPath(LNode.Attributes['Include'], AGroupDirectory);
+        if (LPath = '') or LGroup.HasAttribute('Condition') or LNode.HasAttribute('Condition') or
+          LNode.HasAttribute('Exclude') or LNode.HasAttribute('Remove') or LNode.HasAttribute('Update') then
+          LAmbiguous := True
+        else if SameText(LPath, AProjectPath) then
+          Exit(sgmMember);
+      end;
+    end
+    else if IsMSBuildNode(LGroup, 'Import') then
+    begin
+      // Delphi writes this standard build-target import after the explicit project list.
+      LPath := '';
+      if LGroup.HasAttribute('Project') then
+        LPath := StringReplace(LGroup.Attributes['Project'], '/', '\', [rfReplaceAll]);
+      if not SameText(LPath, '$(BDS)\Bin\CodeGear.Group.Targets') then
+        LAmbiguous := True;
+    end
+    else if (LGroup.NodeType = ntElement) and not IsMSBuildNode(LGroup, 'PropertyGroup') and
+      not IsMSBuildNode(LGroup, 'ProjectExtensions') and not IsMSBuildNode(LGroup, 'Target') then
+      LAmbiguous := True;
+  end;
+
+  if LAmbiguous then
+    Result := sgmUnknown
+  else
+    Result := sgmAbsent;
+end;
+
+function SavedProjectGroupMembership(const AGroupFileName, AProjectFileName: string): TDAISavedGroupMembership;
+var
+  LGroupFile, LDirectory, LProjectPath: string;
+  LAttributes: DWORD;
+  LFormat: TDAITextFileFormat;
+begin
+  Result := sgmUnknown;
+  if Trim(AGroupFileName) = '' then
+    Exit(sgmUnsaved);
+  try
+    if not TPath.IsPathRooted(AGroupFileName) then
+    begin
+      // An implicit IDE group has only a name and has no saved location.
+      if SameText(AGroupFileName, TPath.GetFileName(AGroupFileName)) then
+        Exit(sgmUnsaved);
+      Exit;
+    end;
+    LGroupFile := TargetFile(AGroupFileName, '');
+    if LGroupFile = '' then
+      Exit;
+    LAttributes := GetFileAttributes(PChar(LGroupFile));
+    if LAttributes = INVALID_FILE_ATTRIBUTES then
+    begin
+      if GetLastError in [ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND] then
+        Result := sgmUnsaved;
+      Exit;
+    end;
+    if ((LAttributes and FILE_ATTRIBUTE_DIRECTORY) <> 0) or not SameText(TPath.GetExtension(LGroupFile), '.groupproj') then
+      Exit;
+    if not TPath.IsPathRooted(AProjectFileName) then
+      Exit;
+    LDirectory := TPath.GetDirectoryName(LGroupFile);
+    LProjectPath := ProjectMembershipPath(AProjectFileName, LDirectory);
+    if LProjectPath = '' then
+      Exit;
+    Result := ProjectMembershipFromText(TDAITextEncoding.ReadFile(LGroupFile, LFormat, CDAIMaxTextFileBytes), LDirectory, LProjectPath);
+  except
+    // An unreadable or unfamiliar group cannot prove that a project was only added temporarily.
+    Result := sgmUnknown;
+  end;
 end;
 
 function ProjectVersionFromText(const AText: string): string;

@@ -137,7 +137,7 @@ laufen; Status erneut prüfen. Auch ohne Token funktionieren die lokalen Prozess
 Manueller Aufruf (der Client kommuniziert anschließend über STDIN/STDOUT):
 
 ```text
-DAI.McpBridge.exe --launcher --url http://127.0.0.1:7331/mcp --ide "C:\Program Files (x86)\Embarcadero\Studio\37.0\bin\bds.exe" --dai-version 1.2.42
+DAI.McpBridge.exe --launcher --url http://127.0.0.1:7331/mcp --ide "C:\Program Files (x86)\Embarcadero\Studio\37.0\bin\bds.exe" --dai-version 1.2.43
 ```
 
 Alle automatisch registrierten Starthelfer und die Angaben für die manuelle Registrierung enthalten mit `--dai-version` die DAI-Version der registrierenden IDE.
@@ -881,8 +881,20 @@ Japanisch:  %USERPROFILE%\Documents\Embarcadero\Studio\37.0\プロジェクト
 
 ## Projektoperationen
 
-DAI kann Projekte erstellen, öffnen, speichern und aus einer Projektgruppe entfernen. Units und Form-Units können erstellt, geöffnet, aktiviert,
+DAI kann Projekte erstellen, öffnen, speichern, entladen und aus einer Projektgruppe entfernen. Units und Form-Units können erstellt, geöffnet, aktiviert,
 geschlossen und aus einem Projekt entfernt werden.
+
+`editor_tab_close` erwartet den Dateipfad in `file` und schließt den geöffneten Quelltext-Tab. Bei einer DPR oder DPK bleibt das Projekt geladen.
+`file_close` entlädt das zugehörige Modul. Für eine Projektgruppendatei schließt es die gesamte Gruppe. Für ein Projekt entscheidet die zuletzt
+gespeicherte Gruppenmitgliedschaft über den Umfang.
+
+- Steht das Projekt in der gespeicherten Gruppe, schließt DAI die Gruppe als Ganzes.
+  Bei einer mehrdeutigen oder unlesbaren gespeicherten Projektliste schließt DAI ebenfalls die Gruppe.
+- Wurde das Projekt nur vorübergehend hinzugefügt, entfernt DAI es aus der geladenen Gruppe.
+- Bei einer ungespeicherten Gruppe entfernt DAI das ausgewählte Projekt. Ein Einzelprojekt ohne Gruppe wird als Projekt entladen.
+
+Delphi kann bei beiden Werkzeugen seine Speicherrückfragen anzeigen. `file_close` meldet den Umfang als `scope` (`module`, `project` oder
+`project_group`) und mit `project_removed_from_group`, ob es ein Projekt aus der laufenden Gruppe entfernt hat.
 
 `project_open` ergänzt DPR-, DPK- und DPROJ-Projekte standardmäßig in der aktuellen Projektgruppe; vorhandene Projekte bleiben geöffnet.
 `project_create` erstellt ebenfalls in dieser Gruppe. Ein bisher einzeln geöffnetes Projekt bleibt beim Hinzufügen erhalten.
@@ -966,6 +978,7 @@ Bei abweichend konfigurierten Werkzeugen kann `output_codepage` explizit gesetzt
 - `form_components_search`
 - `form_component_properties`
 - `form_palette_list`
+- `ide_images_list`
 - `debugger_status`
 - `ui_window_inspect`
 - `debugger_processes_list`
@@ -994,7 +1007,8 @@ Bei abweichend konfigurierten Werkzeugen kann `output_codepage` explizit gesetzt
 - `form_unit_create`
 - `file_open` und `file_activate`: Datei im Editor zeigen oder bei Bedarf öffnen. Optional setzen `line` und `column` den Cursor im aktuellen Puffer.
   Beide zählen ab 1. `column` ist die visuelle Editorspalte und setzt `line` voraus. Ohne `column` springt Delphi an den Zeilenanfang.
-- `file_close`
+- `editor_tab_close` schließt einen geöffneten Quelltext-Tab.
+- `file_close` entlädt eine Datei, ein Projekt oder eine Projektgruppe.
 - `project_file_remove`
 - `form_show_as_text`
 - `form_show_designer`
@@ -1146,6 +1160,12 @@ vorhandenen Editor-Tab der PAS-Unit auf Formulartext um; PAS und DFM erscheinen 
 gewünschte DFM-/FMX-Datei über ihren vollständigen Pfad erneut lesen und den tatsächlichen Inhalt prüfen. Ungespeicherte PAS-Änderungen
 nicht ungefragt speichern oder verwerfen, um den Ansichtswechsel zu ermöglichen.
 
+Ereignisse wie `OnClick` zuerst mit `form_component_properties` prüfen. `display_value` enthält den zugewiesenen Methodennamen.
+Zum Zuweisen im Designer den Methodennamen als String `value` an `form_component_set_property` übergeben. Bei einem freien Ereignis kann
+der Delphi-Standardeditor Deklaration und Rumpf erzeugen. Bei einem belegten Ereignis kann ein neuer Name den bisherigen Handler umbenennen.
+Danach den aktuellen PAS-Puffer erneut lesen und den Rumpf ergänzen. Bei direkter Textbearbeitung erst Deklaration und Implementierung mit
+passender Signatur in PAS anlegen und danach die Zuweisung in DFM/FMX eintragen.
+
 | Werkzeug | Funktion / Parameter |
 | --- | --- |
 | `form_components_search` | Namen mit `query` durchsuchen, optional `use_regex` und `case_sensitive`; `class_name` und `parent` filtern zusätzlich. `maximum_results`: 100, höchstens 4096. |
@@ -1156,6 +1176,11 @@ nicht ungefragt speichern oder verwerfen, um den Ansichtswechsel zu ermöglichen
 | `form_component_create` | Registrierte `class_name` über `IOTAFormEditor.CreateComponent` einfügen; optional `name`, Parent, Position/Größe und `select` (Standard `true`). |
 | `form_component_delete` | Benannte `component` mit dem nativen Designer samt Unterkomponenten löschen. Root, geerbte und eingebettete Unterkomponenten sind geschützt; speichert nicht. |
 | `form_palette_list` | Komponenten und Kategorien der IDE-Palette auslesen; `query`, `category`, `include_unavailable` und `maximum_results` (500, höchstens 4096). |
+| `ide_images_list` | PNGs aus der Komponentenpalette (`source: "palette"`) oder der IDE-Aktionsliste (`source: "actions"`) lesen. |
+
+`query` sucht unabhängig von der Groß-/Kleinschreibung nach einem Teil des qualifizierten Namens oder des Anzeigetitels, etwa `FMX.StdCtrls.TButton`.
+`maximum_results` begrenzt die Antwort auf 1 bis 32 Bilder (Standard 10). Die Antwort enthält PNG-Daten als `png_base64` sowie `mime_type`, `width` und `height`.
+Die Komponentensuche umfasst auch momentan nicht verfügbare Einträge, sofern sie im aktuellen Palettenbaum vorhanden sind.
 
 Beim Einfügen und Parentwechsel wählt `parent` einen expliziten Container. `parent_mode` erlaubt `explicit`, `selected`, `selected_parent` oder `root`.
 Einfügen verwendet standardmäßig `selected`: Kann die ausgewählte Komponente keine Controls aufnehmen, wird ihr geeigneter Parent verwendet;
@@ -1440,10 +1465,10 @@ Ein fertiges GitHub-Release entpacken und [`Register-DAI.cmd`](docs/Release-Inst
 Wer Release-Artefakte erstellt, kann nach den gewünschten Release-Builds die ausgewählten Ziele zu einer ZIP-Datei zusammenfassen.
 
 ```powershell
-.\BuildHelper\New-DAIReleaseArchive.ps1 -Version 1.2.42 -Target 11-Win32,13-Win32,13-Win64
+.\BuildHelper\New-DAIReleaseArchive.ps1 -Version 1.2.43 -Target 11-Win32,13-Win32,13-Win64
 ```
 
-Das Beispiel übernimmt die Binaries aus `Build/_Win32` und `Build/_Win64`. In `dist/DAI-1.2.42.zip` heißen die Ordner `Win32` und `Win64`. Für den Upload mit `RELEASE.cmd` lässt sich GitHub CLI bei Bedarf
+Das Beispiel übernimmt die Binaries aus `Build/_Win32` und `Build/_Win64`. In `dist/DAI-1.2.43.zip` heißen die Ordner `Win32` und `Win64`. Für den Upload mit `RELEASE.cmd` lässt sich GitHub CLI bei Bedarf
 über [`Install-GitHub-CLI.cmd`](Install-GitHub-CLI.cmd) installieren. Die Batch verwendet Chocolatey (`gh`), wenn es verfügbar ist,
 ansonsten WinGet (`GitHub.cli`). Eine vorhandene Installation wird weiterverwendet.
 

@@ -27,7 +27,7 @@ type
 const
   // Keep this catalog explicit: an unrecognized client-supplied name must never become a persistent usage key.
   // Test.ToolUsage verifies exact coverage of the production ListTools catalog.
-  CToolUsageDefinitions: array[0..101] of TDAIToolUsageDefinition = (
+  CToolUsageDefinitions: array[0..103] of TDAIToolUsageDefinition = (
     (Name: 'breakpoint_remove'; Activity: taActive),
     (Name: 'breakpoint_set'; Activity: taActive),
     (Name: 'breakpoints_list'; Activity: taActive),
@@ -56,6 +56,7 @@ const
     (Name: 'debugger_windows_list'; Activity: taActive),
     (Name: 'directory_files_list'; Activity: taDirectory),
     (Name: 'editor_context'; Activity: taEditorContext),
+    (Name: 'editor_tab_close'; Activity: taActive),
     (Name: 'file_activate'; Activity: taActive),
     (Name: 'file_close'; Activity: taActive),
     (Name: 'file_edit'; Activity: taActive),
@@ -79,6 +80,7 @@ const
     (Name: 'ide_dialog_click'; Activity: taActive),
     (Name: 'ide_dialog_close'; Activity: taActive),
     (Name: 'ide_dialog_inspect'; Activity: taActive),
+    (Name: 'ide_images_list'; Activity: taActive),
     (Name: 'ide_logs_read'; Activity: taActive),
     (Name: 'ide_status'; Activity: taQuiet),
     (Name: 'ide_window_control'; Activity: taActive),

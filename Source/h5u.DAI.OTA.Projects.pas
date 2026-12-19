@@ -7,7 +7,8 @@
 interface
 
 uses
-  System.JSON;
+  System.JSON,
+  h5u.DAI.Types;
 
 type
   TDAIProjectOpenProgress = reference to procedure(const APhase: string);
@@ -24,7 +25,7 @@ type
     class function CreateFormUnit(const AProjectNameOrPath: string; const AFileName: string; const AFormName: string; const AAncestorName: string): TJSONObject; static;
     class function OpenFile(const AFileName: string; const ALine: Integer = 0; const AColumn: Integer = 0): TJSONObject; static;
     class function ActivateFile(const AFileName: string; const ALine: Integer = 0; const AColumn: Integer = 0): TJSONObject; static;
-    class function CloseFile(const AFileName: string): TJSONObject; static;
+    class function CloseFile(const AFileName: string; const AContext: TDAIRequestContext): TJSONObject; static;
     class function RemoveFileFromProject(const AProjectNameOrPath: string; const AFileName: string): TJSONObject; static;
     class function ShowFormAsText(const AFileName: string): TJSONObject; static;
   end;
@@ -41,9 +42,9 @@ uses
   h5u.DAI.Localization,
   h5u.DAI.OTA.Creators,
   h5u.DAI.OTA.Helpers,
+  h5u.DAI.OTA.ProjectSummary,
   h5u.DAI.Permissions.Manager,
-  h5u.DAI.Settings,
-  h5u.DAI.Types;
+  h5u.DAI.Settings;
 
 procedure RequireWritablePath(const AFileName: string);
 var
@@ -168,7 +169,7 @@ begin
     SameText(LExtension, '.cbproj') or SameText(LExtension, '.bpr') or SameText(LExtension, '.bpk') or IsProjectGroupFile(AFileName);
 end;
 
-procedure CloseWorkspaceOnMainThread(const AModuleServices: IOTAModuleServices);
+function TryCloseWorkspaceOnMainThread(const AModuleServices: IOTAModuleServices): Boolean;
 var
   LIndex: Integer;
   LGroup: IOTAProjectGroup;
@@ -178,10 +179,17 @@ begin
   for LIndex := 0 to AModuleServices.ModuleCount - 1 do
     RequireWritableModuleOnMainThread(AModuleServices.Modules[LIndex], True);
   if not AModuleServices.CloseAll then
-    raise EAbort.Create('Das Schließen der bisherigen Projekte wurde abgebrochen. Die angeforderte Projektoperation wird nicht ausgeführt.');
+    Exit(False);
   LGroup := AModuleServices.MainProjectGroup;
   if Assigned(AModuleServices.GetActiveProject) or (Assigned(LGroup) and (LGroup.ProjectCount <> 0)) then
     raise EInvalidOperation.Create('Die bisherige Projektgruppe konnte nicht vollständig geschlossen werden.');
+  Result := True;
+end;
+
+procedure CloseWorkspaceOnMainThread(const AModuleServices: IOTAModuleServices);
+begin
+  if not TryCloseWorkspaceOnMainThread(AModuleServices) then
+    raise EAbort.Create('Das Schließen der bisherigen Projekte wurde abgebrochen. Die angeforderte Projektoperation wird nicht ausgeführt.');
 end;
 
 function ResolveUnitFileName(const AProject: IOTAProject; const AFileName: string): string;
@@ -310,35 +318,130 @@ begin
   Result.AddPair('activated', TJSONBool.Create(True));
 end;
 
-class function TDAIProjectService.CloseFile(const AFileName: string): TJSONObject;
+function ModuleForClose(const AModuleServices: IOTAModuleServices; const AFileName: string): IOTAModule;
 var
-  LClosed: Boolean;
-  LFileName: string;
   LGroup: IOTAProjectGroup;
-  LModule: IOTAModule;
   LProject: IOTAProject;
 begin
+  // A project file may also have an open source editor. Prefer its project module.
+  if IsProjectGroupFile(AFileName) then
+  begin
+    LGroup := AModuleServices.MainProjectGroup;
+    if Assigned(LGroup) and TDAIOTA.SameFile(LGroup.FileName, AFileName) then
+      Exit(LGroup);
+  end
+  else if IsProjectFile(AFileName) then
+  begin
+    LProject := TDAIOTA.ProjectByNameOrPath(AFileName);
+    if Assigned(LProject) then
+      Exit(LProject);
+  end;
+  Result := TDAIOTA.FindModuleByFileName(AFileName);
+end;
+
+function GroupOfProject(const AModuleServices: IOTAModuleServices; const AProject: IOTAProject): IOTAProjectGroup;
+var
+  LGroup: IOTAProjectGroup;
+  LIndex: Integer;
+begin
+  Result := nil;
+  LGroup := AModuleServices.MainProjectGroup;
+  if Assigned(LGroup) then
+    for LIndex := 0 to LGroup.ProjectCount - 1 do
+      if LGroup.Projects[LIndex] = AProject then
+        Exit(LGroup);
+end;
+
+function ProjectRequiresGroupClose(const AGroup: IOTAProjectGroup; const AProjectFile: string): Boolean;
+begin
+  Result := Assigned(AGroup) and (SavedProjectGroupMembership(AGroup.FileName, AProjectFile) in [sgmMember, sgmUnknown]);
+end;
+
+class function TDAIProjectService.CloseFile(const AFileName: string; const AContext: TDAIRequestContext): TJSONObject;
+var
+  LClosed, LRemoved: Boolean;
+  LFileName, LScope: string;
+begin
   LFileName := TDAISettings.Instance.ExpandPath(AFileName);
-  LModule := TDAIOTA.FindModuleByFileName(LFileName);
-  if not Assigned(LModule) then
-    raise EArgumentException.Create('Die Datei ist nicht in der IDE geöffnet.');
   LClosed := False;
+  LRemoved := False;
+  LScope := 'module';
   TDAIOTA.RunOnMainThread(
     procedure
+    var
+      LModuleServices: IOTAModuleServices;
+      LModule: IOTAModule;
+      LGroup, LGroupModule: IOTAProjectGroup;
+      LProject: IOTAProject;
+      LCloseWorkspace: Boolean;
+      LProjectFile, LOperation: string;
+      LContext: TDAIRequestContext;
     begin
-      if Supports(LModule, IOTAProject, LProject) or Supports(LModule, IOTAProjectGroup, LGroup) then
-        raise EInvalidOperation.Create('Projektmodule und Projektgruppen können nicht mit file_close geschlossen werden.');
-      // CloseModule(False) can offer to save modified associated editors.
-      RequireWritableModuleOnMainThread(LModule, True);
-      LClosed := LModule.CloseModule(False);
-      if LClosed then
-        LModule := nil;
+      if not Supports(BorlandIDEServices, IOTAModuleServices, LModuleServices) then
+        raise EInvalidOperation.Create('Die IDE stellt keine Moduldienste bereit.');
+      LModule := ModuleForClose(LModuleServices, LFileName);
+      if not Assigned(LModule) then
+        raise EArgumentException.Create('Die Datei ist nicht in der IDE geöffnet.');
+
+      LContext := AContext;
+      LOperation := 'Datei in der IDE schließen';
+      LCloseWorkspace := Supports(LModule, IOTAProjectGroup, LGroupModule);
+      if Supports(LModule, IOTAProject, LProject) then
+      begin
+        LScope := 'project';
+        LProjectFile := TDAIOTA.ProjectFileName(LProject);
+        LContext.ProjectKey := LProjectFile;
+        LOperation := 'Projekt in der IDE schließen';
+        LGroup := GroupOfProject(LModuleServices, LProject);
+        LCloseWorkspace := ProjectRequiresGroupClose(LGroup, LProjectFile);
+      end;
+      if LCloseWorkspace then
+      begin
+        LScope := 'project_group';
+        LContext.ProjectKey := '';
+        LOperation := 'Projektgruppe in der IDE schließen';
+      end;
+      if not TDAIPermissionManager.Instance.Authorize(pcProjectWrite, LOperation, LFileName, LContext) then
+        raise EAbort.Create('Die Operation wurde durch die DAI-Berechtigungsrichtlinie verweigert.');
+
+      // The IDE can process other actions while the authorization dialog is open.
+      if ModuleForClose(LModuleServices, LFileName) <> LModule then
+        raise EInvalidOperation.Create('Das zu schließende Modul hat sich während der Anfrage geändert.');
+      if Assigned(LProject) and ((GroupOfProject(LModuleServices, LProject) <> LGroup) or
+        (ProjectRequiresGroupClose(LGroup, LProjectFile) <> LCloseWorkspace)) then
+        raise EInvalidOperation.Create('Die Zugehörigkeit zur Projektgruppe hat sich während der Anfrage geändert.');
+
+      if LCloseWorkspace then
+      begin
+        if Assigned(LGroupModule) then
+          LGroup := LGroupModule;
+        if LModuleServices.MainProjectGroup <> LGroup then
+          raise EInvalidOperation.Create('Die angegebene Projektgruppe ist nicht die aktuelle Projektgruppe.');
+        LClosed := TryCloseWorkspaceOnMainThread(LModuleServices);
+      end
+      else if Assigned(LGroup) then
+      begin
+        RequireWritableModuleOnMainThread(LGroup);
+        RequireWritableModuleOnMainThread(LProject);
+        LGroup.RemoveProject(LProject);
+        LRemoved := GroupOfProject(LModuleServices, LProject) <> LGroup;
+        LClosed := LRemoved and not Assigned(TDAIOTA.FindModuleByFileName(LFileName));
+      end
+      else
+      begin
+        RequireWritableModuleOnMainThread(LModule, True);
+        LClosed := LModule.CloseModule(False);
+      end;
+      if LClosed and Assigned(LProject) then
+        TDAIPermissionManager.Instance.ClearProjectSession(LProjectFile);
     end);
 
   Result := TJSONObject.Create;
   Result.AddPair('file', LFileName);
   Result.AddPair('closed', TJSONBool.Create(LClosed));
   Result.AddPair('closed_entire_module', TJSONBool.Create(LClosed));
+  Result.AddPair('scope', LScope);
+  Result.AddPair('project_removed_from_group', TJSONBool.Create(LRemoved));
 end;
 
 class function TDAIProjectService.CreateFormUnit(const AProjectNameOrPath: string; const AFileName: string; const AFormName: string; const AAncestorName: string): TJSONObject;
