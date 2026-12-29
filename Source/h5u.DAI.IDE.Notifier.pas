@@ -16,12 +16,11 @@ type
 implementation
 
 uses
-  System.IOUtils,
-  System.StrUtils,
-  System.SysUtils,
   h5u.DAI.OTA.Build,
   h5u.DAI.OTA.Helpers,
-  h5u.DAI.Permissions.Manager;
+  h5u.DAI.OTA.Permissions,
+  h5u.DAI.Permissions.Manager,
+  h5u.DAI.Types;
 
 procedure TDAIIDENotifier.AfterCompile(Succeeded: Boolean);
 begin
@@ -32,21 +31,18 @@ begin
 end;
 
 procedure TDAIIDENotifier.FileNotification(NotifyCode: TOTAFileNotification; const FileName: string; var Cancel: Boolean);
-var
-  LExtension: string;
 begin
+  if DAIIsGroupFile(FileName) then
+    TDAIOTAPermissions.InvalidateGroup;
   if NotifyCode <> ofnFileClosing then
     Exit;
 
-  LExtension := LowerCase(TPath.GetExtension(FileName));
-  if LExtension = '.groupproj' then
-  begin
+  if DAIIsGroupFile(FileName) then begin
     TDAIPermissionManager.Instance.ClearAllSessions;
     Exit;
   end;
 
-  if MatchStr(LExtension, ['.dproj', '.dpr', '.dpk', '.cbproj']) then
-  begin
+  if DAIIsProjectFile(FileName) then begin
     TDAIPermissionManager.Instance.ClearProjectSession(FileName);
     TDAIBuildService.ClearProjectProcess(FileName);
   end;

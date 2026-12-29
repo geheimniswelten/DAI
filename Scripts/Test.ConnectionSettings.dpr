@@ -208,6 +208,8 @@ begin
   LFirst := SettingsForIDE('22.0');
   try
     Check(LFirst.RegistryRoot = CIDE11Root, 'Fake Delphi 11 has an independent IDE root');
+    Check(not LFirst.FollowDirectoryLinks, 'Directory links are blocked in a fresh profile');
+    LFirst.FollowDirectoryLinks := True;
     Check(LFirst.UseSharedConnectionSettings, 'Fresh Delphi 11 uses shared credentials by default');
     Check(LFirst.Port = CDAIDefaultPort, 'Fresh shared port uses the product default');
     Check(not LFirst.HTTPEnabled, 'Fresh shared HTTP listener is off');
@@ -223,6 +225,9 @@ begin
       Check(LSecond.UseSharedConnectionSettings, 'Fresh Delphi 13 also defaults to shared credentials');
       CheckPair(LSecond, CDAIDefaultPort, LToken, 'Another IDE reuses the generated common pair');
       Check(LSecond.Enabled, 'Enabled remains local to its IDE');
+      Check(not LSecond.FollowDirectoryLinks, 'Shared connection does not transfer directory trust');
+      LFirst.Load;
+      Check(LFirst.FollowDirectoryLinks, 'Saved directory link setting survives reloading the same profile');
       CheckStoredPair(CSharedRoot, CDAIDefaultPort, LToken, '64-bit view sees the shared pair', KEY_WOW64_64KEY);
       CheckStoredPair(CSharedRoot, CDAIDefaultPort, LToken, '32-bit view sees the same pair', KEY_WOW64_32KEY);
     finally

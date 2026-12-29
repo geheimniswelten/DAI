@@ -39,6 +39,7 @@ type
     Port: Integer;
     Token: string;
     CustomReadDirectories: TStringList;
+    FollowDirectoryLinks: Boolean;
     CustomReadDirectoriesAlwaysAllowed: Boolean;
     SaveCount: Integer;
     PersistedAllowIDEStartStop: Boolean;

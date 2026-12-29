@@ -10,6 +10,7 @@ uses
   System.JSON,
   System.SysUtils,
   Winapi.Windows,
+  h5u.DAI.Permissions.FileGuard,
   h5u.DAI.Source.Regex,
   h5u.DAI.Source.Search;
 
@@ -917,7 +918,7 @@ procedure TestReparsePaths;
 var
   LTarget: string;
   LLink: string;
-  LLinkedFile: string;
+  LLinkedFile, LBackLink: string;
   LResult: TJSONObject;
   LSnapshots: TDictionary<string, TDAISourceSnapshot>;
   LSnapshot: TDAISourceSnapshot;
@@ -956,6 +957,38 @@ begin
       end;
     finally
       LSnapshots.Free;
+    end;
+    DAISetFollowDirectoryLinks(True);
+    try
+      LBackLink := TPath.Combine(LTarget, 'BackToSelf');
+      CreateJunction(LBackLink, LTarget);
+      try
+        LResult := TDAISourceSearch.Search('needle', [LLink, LTarget], nil, [LTarget], nil, EmptyOptions);
+        try
+          Check(Matches(LResult).Count = 1, 'A junction loop terminates without duplicates');
+          Check(LResult.GetValue<TJSONArray>('errors').Count = 0, 'No recursion until a Windows path error');
+        finally
+          LResult.Free;
+        end;
+      finally
+        if not RemoveDirectory(PChar(LBackLink)) then
+          RaiseLastOSError;
+      end;
+      LResult := TDAISourceSearch.Search('needle', [LLink, LTarget], nil, nil, nil, EmptyOptions);
+      try
+        Check(Matches(LResult).Count = 1, 'Trusted junction and its physical root are traversed only once');
+      finally
+        LResult.Free;
+      end;
+      LResult := TDAISourceSearch.Search('needle', nil, [LLinkedFile], [LTarget], nil, EmptyOptions);
+      try
+        Check(Matches(LResult).Count = 1, 'Direct disk file under trusted junction');
+        Check(Hit(LResult).GetValue<Boolean>('read_only_reference'), 'A reference stays read-only through a directory link');
+      finally
+        LResult.Free;
+      end;
+    finally
+      DAISetFollowDirectoryLinks(False);
     end;
   finally
     // Remove the link itself before recursive cleanup, leaving its target intact.

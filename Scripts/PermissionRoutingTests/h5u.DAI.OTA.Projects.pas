@@ -11,6 +11,8 @@ type
     class var LastName, LastDirectory, LastKind, LastFile: string;
     class var LastSave, LastCloseOthers: Boolean;
     class procedure Reset; static;
+    class function OpenFile(const AFile: string; const ALine, AColumn: Integer): TJSONObject; static;
+    class function ActivateFile(const AFile: string; const ALine, AColumn: Integer): TJSONObject; static;
     class function CreateProject(const AName, ADirectory, AKind: string; const ASave, ACloseOthers: Boolean): TJSONObject; static;
     class function OpenProject(const AFile: string; const ACloseOthers: Boolean): TJSONObject; static;
   end;
@@ -30,6 +32,17 @@ begin
   LastFile := '';
   LastSave := False;
   LastCloseOthers := False;
+end;
+
+class function TDAIProjectService.OpenFile(const AFile: string; const ALine, AColumn: Integer): TJSONObject;
+begin
+  Inc(OpenCalls);
+  Result := TJSONObject.Create;
+end;
+
+class function TDAIProjectService.ActivateFile(const AFile: string; const ALine, AColumn: Integer): TJSONObject;
+begin
+  Result := OpenFile(AFile, ALine, AColumn);
 end;
 
 class function TDAIProjectService.CreateProject(const AName, ADirectory, AKind: string; const ASave, ACloseOthers: Boolean): TJSONObject;

@@ -1146,7 +1146,7 @@ end;
 procedure AlternateBridgeRegistrationTests;
 var
   LBridge, LOtherBridge, LOldCodexHome, LPath, LConfig, LAlternateConfig, LLfConfig: string;
-  LSkillPath, LConfigHash, LSkillHash, LMessage: string;
+  LSkillPath, LConfigHash, LSkillHash, LMessage, LDetected: string;
   LSkillBytes: TBytes;
   LResult, LClient: TJSONObject;
   LExpectedLauncher, LOtherLauncher: TArray<string>;
@@ -1173,7 +1173,7 @@ begin
     LBridge := TDAICodexRegistration.BridgeFileName;
     LOtherBridge := TPath.Combine(GRoot, 'another bridge\DAI.McpBridge.exe');
     CopyBridgeFixture(LOtherBridge);
-    Check(DAIBridgeVersionMatches(LOtherBridge), 'alternate executable metadata is compatible');
+    Check(DAIBridgeVersionMatches(LOtherBridge, LDetected) and (LDetected = CDAIVersion), 'alternate executable metadata is compatible');
     LPath := TDAICodexRegistration.CodexConfigFileName;
     LConfig := TFile.ReadAllText(LPath, TEncoding.UTF8);
     LAlternateConfig := StringReplace(LConfig, 'command = ' + QuotedFixtureValue(LBridge),
@@ -1207,8 +1207,21 @@ begin
     finally
       CopyBridgeFixture(LBridge);
     end;
+    TFile.Copy(TPath.Combine(ExtractFileDir(ParamStr(0)), 'DAI.PreviousBridge.exe'), LOtherBridge, True);
+    Check(not DAIBridgeVersionMatches(LOtherBridge, LDetected), 'an older native bridge stays incompatible');
+    Check(LDetected = '0.0.1', 'read exact version from native resources without running the bridge');
+    CheckStatus(True, True, 'obsolete bridge requires an update');
+    LResult := TDAICodexRegistration.Status;
+    try
+      Check(LResult.GetValue<string>('registered_bridge_version') = '0.0.1', 'diagnose the configured executable, even when the adjacent one is current');
+    finally
+      LResult.Free;
+    end;
+    LMessage := TDAICodexRegistration.BridgeVersionProblem(LDetected);
+    Check(LMessage.Contains('0.0.1') and LMessage.Contains(CDAIVersion), 'Codex error identifies both versions');
     TFile.WriteAllText(LOtherBridge, CDAIVersion, TEncoding.UTF8);
     CheckStatus(True, True, 'same version text without native STDIO metadata needs an update');
+    Check(not DAIBridgeVersionMatches(LOtherBridge, LDetected) and (LDetected = ''), 'invalid resource reports no stale version');
     CopyBridgeFixture(LOtherBridge);
     TFile.WriteAllText(LPath, StringReplace(LAlternateConfig, 'args = ["--stdio"]',
       'args = ["--url"]', []), TEncoding.UTF8);

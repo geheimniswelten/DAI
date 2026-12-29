@@ -766,7 +766,7 @@ begin
       if LCodex.TryGetValue<string>('codex_registration_error', LCodexError) then
         SetStatus(Result, 'conflict', LCodexError, False)
       else if LCodexRegistered and LCodex.GetValue<Boolean>('bridge_needs_update', False) then
-        SetStatus(Result, 'needs_update', TDAICodexRegistration.BridgeVersionProblem, True)
+        SetStatus(Result, 'needs_update', TDAICodexRegistration.BridgeVersionProblem(LCodex.GetValue<string>('registered_bridge_version', '')), True)
       else if LCodexRegistered and LCodexNeedsUpdate then
         SetStatus(Result, 'needs_update', DAIText(
           'Die verwaltete Codex-Registrierung passt nicht zu ',

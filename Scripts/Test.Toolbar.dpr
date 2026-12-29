@@ -27,6 +27,7 @@ uses
   h5u.DAI.Log,
   h5u.DAI.Localization,
   h5u.DAI.OTA.Helpers,
+  h5u.DAI.OTA.Permissions,
   h5u.DAI.Permissions.Manager,
   h5u.DAI.Runtime,
   h5u.DAI.Settings,
@@ -454,6 +455,16 @@ begin
   Inc(TDAIPermissionManager.Version);
   TDAIIDEToolbar.Refresh;
   Check(LPopup.Items[5].Caption = 'Projekt : gesperrt', 'A denied project read permission is clearly shown');
+  TDAIOTAPermissions.TestOwner := 'C:\ToolbarFixture\Shared.groupproj';
+  TDAIIDEToolbar.Refresh;
+  Check(TDAIPermissionManager.LastProjectKey = TDAIOTAPermissions.TestOwner, 'Group summaries use the saved group');
+  Check(LPopup.Items[5].Caption = 'Projektgruppe : gesperrt', 'Group scope appears on the permission shortcut');
+  Check(GHost.DAIAction.Hint.Contains('Projektgruppe : gesperrt'), 'Group scope appears in the tooltip');
+  LCount := TDAIPermissionManager.SummaryCount;
+  TDAIOTA.ActiveProjectName := 'C:\ToolbarFixture\Second.dproj';
+  TDAIIDEToolbar.Refresh;
+  Check(TDAIPermissionManager.SummaryCount = LCount, 'Active member switches leave the effective permission scope intact');
+  TDAIOTAPermissions.TestOwner := '';
   TDAIIDEToolbar.Shutdown;
 end;
 
@@ -486,7 +497,7 @@ begin
   Check(not GHost.Toolbar.ShowCaptions, 'DAI does not change global toolbar caption preferences');
   LAction := GHost.DAIAction;
   Check(LAction.Caption = 'DAI inaktiv', 'Initial inactive status is visible in the action');
-  Check(Pos('kein aktiver Port', LAction.Hint) > 0, 'Inactive status does not claim a live endpoint');
+  Check((Pos('abgemeldet. Gespeicherter HTTP-Port', LAction.Hint) > 0) and (Pos('HTTP 127.0.0.1:', LAction.Hint) = 0), 'Inactive status does not claim a live endpoint');
   Check(Pos('7331', LAction.Hint) > 0, 'Inactive hint identifies the saved start port');
   LInactiveImage := LAction.ImageIndex;
   Check(GHost.Images.Count = 8, 'Eight independent state glyphs are registered');
@@ -587,7 +598,7 @@ begin
   Check(TDAIRuntime.Active, 'Failed drain does not falsely report a stopped server');
   Check(LAction.Caption = 'DAI Fehler', 'Failed stop becomes an error status');
   Check(Pos('ServerGlyph.v4.Error', LAction.ImageName) > 0, 'A live server with a stop error displays the error X');
-  Check(Pos('aktiv auf Port 7331', LAction.Hint) > 0, 'Failed stop retains the actual live endpoint');
+  Check(Pos('HTTP 127.0.0.1:7331', LAction.Hint) > 0, 'Failed stop retains the actual live endpoint');
   Check(Pos('isolated drain failed', LAction.Hint) > 0, 'Failed stop exposes its reason');
   TDAIRuntime.FailStop := False;
   TDAIRuntime.RaiseStop := True;

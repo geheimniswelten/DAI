@@ -16,6 +16,9 @@ type
     class procedure RunOnMainThread(const AAction: TThreadProcedure); static;
     class function MainProjectGroup: IOTAProjectGroup; static;
     class function ActiveProject: IOTAProject; static;
+    class function ActiveProjectFileName: string; static;
+    class function IsFileLoadedInIDE(const AName: string): Boolean; static;
+    class function NormalizeFileName(const AName: string): string; static;
     class function Projects: TArray<IOTAProject>; static;
     class function ProjectByNameOrPath(const AName: string): IOTAProject; static;
     class function ProjectFileName(const AProject: IOTAProject): string; static;
@@ -25,6 +28,7 @@ type
     class function IsPathWithin(const AFileName, ARoot: string): Boolean; static;
     class function IsFileOpenInEditor(const AFileName: string): Boolean; static;
     class function IsFormLoadedForFile(const AFileName: string): Boolean; static;
+    class function IsWorkspaceFile(const AFileName: string): Boolean; static;
     class function IsReadOnlyReferenceFile(const AFileName: string): Boolean; static;
     class procedure RequireNoReparseWritePath(const AFileName: string); static;
     class function ProjectContainsFile(const AProject: IOTAProject; const AFileName: string): Boolean; static;
@@ -48,6 +52,12 @@ end;
 
 class function TDAIOTA.MainProjectGroup: IOTAProjectGroup;
 begin Result := TestGroup; end;
+class function TDAIOTA.ActiveProjectFileName: string;
+begin Result := ProjectFileName(TestActiveProject); end;
+class function TDAIOTA.IsFileLoadedInIDE(const AName: string): Boolean;
+begin Result := Assigned(FindModuleByFileName(AName)); end;
+class function TDAIOTA.NormalizeFileName(const AName: string): string;
+begin Result := TPath.GetFullPath(AName); end;
 class function TDAIOTA.ActiveProject: IOTAProject;
 begin Result := TestActiveProject; end;
 class function TDAIOTA.Projects: TArray<IOTAProject>;
@@ -106,6 +116,12 @@ class function TDAIOTA.IsFileOpenInEditor(const AFileName: string): Boolean;
 begin Result := FindModuleByFileName(AFileName) <> nil; end;
 class function TDAIOTA.IsFormLoadedForFile(const AFileName: string): Boolean;
 begin Result := False; end;
+class function TDAIOTA.IsWorkspaceFile(const AFileName: string): Boolean;
+begin
+  Result := Assigned(FindModuleByFileName(AFileName));
+  if not Result and Assigned(TestActiveProject) then
+    Result := TPath.GetFullPath(AFileName).StartsWith(IncludeTrailingPathDelimiter(ExtractFileDir(TestActiveProject.FileName)), True);
+end;
 class function TDAIOTA.IsReadOnlyReferenceFile(const AFileName: string): Boolean;
 begin Result := (TestReadOnlyFile <> '') and SameFile(TestReadOnlyFile, AFileName); end;
 class procedure TDAIOTA.RequireNoReparseWritePath(const AFileName: string);

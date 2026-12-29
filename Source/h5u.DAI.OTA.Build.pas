@@ -10,7 +10,7 @@ type
   public
     class function CompileProject(const AProjectNameOrPath: string; const AFullBuild: Boolean; const AClearMessages: Boolean): TJSONObject; static;
     class function CompileProjectGroup(const AFullBuild: Boolean; const AClearMessages: Boolean): TJSONObject; static;
-    class function RunProject(const AProjectNameOrPath: string; const AWithDebugger: Boolean): TJSONObject; static;
+    class function RunProject(const AProjectNameOrPath: string; const AWithDebugger: Boolean; const ABuildFirst: Boolean = False): TJSONObject; static;
     class function StopProject(const AProjectNameOrPath: string; const AWithDebugger: Boolean): TJSONObject; static;
     class function ExecuteMSBuild(const AExecutable: string; const AArguments: TArray<string>; const AWorkingDirectory: string; const ATimeoutMs: Cardinal;
       const AOutputCodePage: Cardinal = 0): TJSONObject; static;
@@ -34,6 +34,7 @@ uses
   Vcl.ActnList,
   ToolsAPI,
   h5u.DAI.OTA.Helpers,
+  h5u.DAI.Permissions.Build,
   h5u.DAI.Process,
   h5u.DAI.Settings,
   h5u.DAI.Types;
@@ -119,10 +120,33 @@ begin
   TDAIOTA.RequireNoReparseWritePath(LProjectSidecar + '.local');
 end;
 
-procedure RequireWritableBuildProject(const AProject: IOTAProject);
+function ActiveBuildConfiguration(const AProject: IOTAProject): IOTABuildConfiguration;
+var
+  LOptions: IOTAProjectOptionsConfigurations;
+  LConfig, LPlatformConfig: IOTABuildConfiguration;
+  LPlatform: string;
+begin
+  LPlatform := AProject.CurrentPlatform;
+  if not Supports(AProject.ProjectOptions, IOTAProjectOptionsConfigurations, LOptions) then
+    raise EDAIAccessDenied.Create('Die ToolsAPI stellt keine prüfbaren Build-Optionen für das Projekt bereit.');
+  LConfig := LOptions.ActiveConfiguration;
+  if not Assigned(LConfig) then
+    raise EDAIAccessDenied.Create('Die aktive Build-Konfiguration kann nicht geprüft werden.');
+  if (LPlatform <> '') and (LConfig.Platform = '') then
+  begin
+    LPlatformConfig := LConfig.PlatformConfiguration[LPlatform];
+    if not Assigned(LPlatformConfig) then
+      raise EDAIAccessDenied.Create('Die Build-Optionen der aktiven Plattform können nicht geprüft werden.');
+    LConfig := LPlatformConfig;
+  end;
+  if (LPlatform = '') or not SameText(LConfig.Platform, LPlatform) then
+    raise EDAIAccessDenied.Create('Die aktive Plattform stimmt nicht mit den Build-Optionen überein.');
+  Result := LConfig;
+end;
+
+procedure CheckBuildProject(const AProject: IOTAProject; var AApproval: TDAIBuildApproval; const ACanAsk: Boolean);
 var
   LConfiguration: IOTABuildConfiguration;
-  LConfigurations: IOTAProjectOptionsConfigurations;
   LEditor: IOTAEditor;
   LIndex, LSourceEditorCount: Integer;
   LMainSource, LOption, LPath, LProjectDirectory, LProjectFileName, LSourceEditorFile: string;
@@ -215,14 +239,7 @@ begin
   else if LSourceEditorCount = 1 then
     LMainSource := ExtractRelativePath(LProjectFileName, LSourceEditorFile);
   RequireWritableBuildFile(ResolveTargetExecutable(AProject));
-  if not Supports(AProject.ProjectOptions, IOTAProjectOptionsConfigurations, LConfigurations) then
-    Exit;
-  LConfiguration := LConfigurations.ActiveConfiguration;
-  if not Assigned(LConfiguration) then
-    Exit;
-  if Trim(AProject.CurrentPlatform) <> '' then
-    if Assigned(LConfiguration.PlatformConfiguration[AProject.CurrentPlatform]) then
-      LConfiguration := LConfiguration.PlatformConfiguration[AProject.CurrentPlatform];
+  LConfiguration := ActiveBuildConfiguration(AProject);
   Supports(BorlandIDEServices, IOTAServices, LServices);
   for LOption in ['DCC_ExeOutput', 'DCC_DcuOutput', 'DCC_BplOutput', 'DCC_DcpOutput'] do
   begin
@@ -238,9 +255,10 @@ begin
     LPath := TDAISettings.Instance.ExpandPath(LPath);
     RequireWritableBuildFile(TPath.Combine(LPath, 'dai-output-policy-check.tmp'));
   end;
+  AApproval.CheckProject(AProject, LConfiguration, ACanAsk);
 end;
 
-procedure RequireWritableBuildClosure(const AProject: IOTAProject);
+procedure RequireWritableBuildClosure(const AProject: IOTAProject; var AApproval: TDAIBuildApproval; const ACanAsk: Boolean);
 var
   LDependencies: IOTAProjectDependenciesList;
   LDependency: IOTAProject;
@@ -259,7 +277,7 @@ begin
     LProjectIndex := 0;
     while LProjectIndex < LProjects.Count do
     begin
-      RequireWritableBuildProject(LProjects[LProjectIndex]);
+      CheckBuildProject(LProjects[LProjectIndex], AApproval, ACanAsk);
       if Assigned(LServices) then
       begin
         LDependencies := LServices.GetProjectDependencies(LProjects[LProjectIndex]);
@@ -319,7 +337,7 @@ begin
   end;
 end;
 
-function CompileOneProject(const AProject: IOTAProject; const AFullBuild: Boolean; const AClearMessages: Boolean): Boolean;
+function CompileOneProject(const AProject: IOTAProject; const AFullBuild, AClearMessages: Boolean; var AApproval: TDAIBuildApproval): Boolean;
 var
   LMode: TOTACompileMode;
 begin
@@ -327,7 +345,7 @@ begin
   if not Assigned(AProject) or not Assigned(AProject.ProjectBuilder) then
     Exit;
 
-  RequireWritableBuildClosure(AProject);
+  RequireWritableBuildClosure(AProject, AApproval, False);
   RequireWritableModifiedEditors;
 
   if AFullBuild then
@@ -357,8 +375,17 @@ begin
   end;
 end;
 
+function CompileCheckedProject(const AProject: IOTAProject; const AFullBuild, AClearMessages: Boolean; var AApproval: TDAIBuildApproval): Boolean;
+begin
+  RequireWritableBuildClosure(AProject, AApproval, True);
+  RequireWritableModifiedEditors;
+  SelectProject(AProject);
+  Result := CompileOneProject(AProject, AFullBuild, AClearMessages, AApproval);
+end;
+
 class function TDAIBuildService.CompileProject(const AProjectNameOrPath: string; const AFullBuild: Boolean; const AClearMessages: Boolean): TJSONObject;
 var
+  LApproval: TDAIBuildApproval;
   LProject: IOTAProject;
   LSucceeded: Boolean;
 begin
@@ -370,10 +397,7 @@ begin
   TDAIOTA.RunOnMainThread(
     procedure
     begin
-      RequireWritableBuildClosure(LProject);
-      RequireWritableModifiedEditors;
-      SelectProject(LProject);
-      LSucceeded := CompileOneProject(LProject, AFullBuild, AClearMessages);
+      LSucceeded := CompileCheckedProject(LProject, AFullBuild, AClearMessages, LApproval);
     end);
 
   Result := TJSONObject.Create;
@@ -384,6 +408,7 @@ end;
 
 class function TDAIBuildService.CompileProjectGroup(const AFullBuild: Boolean; const AClearMessages: Boolean): TJSONObject;
 var
+  LApproval: TDAIBuildApproval;
   LAllSucceeded: Boolean;
   LClearMessages: Boolean;
   LItem: TJSONObject;
@@ -400,7 +425,7 @@ begin
       LPreflightProject: IOTAProject;
     begin
       for LPreflightProject in LProjects do
-        RequireWritableBuildClosure(LPreflightProject);
+        RequireWritableBuildClosure(LPreflightProject, LApproval, True);
       RequireWritableModifiedEditors;
     end);
   LItems := TJSONArray.Create;
@@ -414,7 +439,7 @@ begin
         procedure
         begin
           SelectProject(LProject);
-          LSucceeded := CompileOneProject(LProject, AFullBuild, LClearMessages);
+          LSucceeded := CompileOneProject(LProject, AFullBuild, LClearMessages, LApproval);
         end);
 
       LItem := TJSONObject.Create;
@@ -442,9 +467,11 @@ class function TDAIBuildService.ExecuteDCC32(const AArguments: TArray<string>; c
 var
   LExecutable: string;
   LResult: TDAIProcessResult;
+  LDirectory: string;
 begin
   LExecutable := TDAIProcess.ResolveDCC32Executable;
-  LResult := TDAIProcess.Execute(LExecutable, AArguments, AWorkingDirectory, ATimeoutMs, AOutputCodePage);
+  LDirectory := TDAIBuildApproval.CheckCompiler(LExecutable, AWorkingDirectory, AArguments);
+  LResult := TDAIProcess.Execute(LExecutable, AArguments, LDirectory, ATimeoutMs, AOutputCodePage);
   Result := ProcessResultToJson(LResult, LExecutable);
 end;
 
@@ -453,14 +480,17 @@ class function TDAIBuildService.ExecuteMSBuild(const AExecutable: string; const 
 var
   LResolvedExecutable: string;
   LResult: TDAIProcessResult;
+  LDirectory: string;
 begin
   LResolvedExecutable := TDAIProcess.ResolveMSBuildExecutable(AExecutable);
-  LResult := TDAIProcess.Execute(LResolvedExecutable, AArguments, AWorkingDirectory, ATimeoutMs, AOutputCodePage);
+  LDirectory := TDAIBuildApproval.CheckCompiler(LResolvedExecutable, AWorkingDirectory, AArguments);
+  LResult := TDAIProcess.Execute(LResolvedExecutable, AArguments, LDirectory, ATimeoutMs, AOutputCodePage);
   Result := ProcessResultToJson(LResult, LResolvedExecutable);
 end;
 
-class function TDAIBuildService.RunProject(const AProjectNameOrPath: string; const AWithDebugger: Boolean): TJSONObject;
+class function TDAIBuildService.RunProject(const AProjectNameOrPath: string; const AWithDebugger, ABuildFirst: Boolean): TJSONObject;
 var
+  LApproval: TDAIBuildApproval;
   LAction: TBasicAction;
   LDebugger: IOTADebuggerServices;
   LExecutable: string;
@@ -473,6 +503,14 @@ begin
   if not Assigned(LProject) then
     raise EArgumentException.Create('Das angegebene Projekt ist nicht geöffnet.');
 
+  if ABuildFirst then
+    TDAIOTA.RunOnMainThread(
+      procedure
+      begin
+        if not CompileCheckedProject(LProject, False, True, LApproval) then
+          raise EInvalidOperation.Create('Das Projekt wurde nicht gestartet, weil die Kompilierung fehlgeschlagen ist.');
+      end);
+
   if AWithDebugger then
   begin
     LStarted := False;
@@ -480,7 +518,7 @@ begin
       procedure
       begin
         // The IDE Run action may save modified files and automatically rebuild an out-of-date project.
-        RequireWritableBuildClosure(LProject);
+        RequireWritableBuildClosure(LProject, LApproval, True);
         RequireWritableModifiedEditors;
         if Supports(BorlandIDEServices, IOTADebuggerServices, LDebugger) and Assigned(LDebugger.CurrentProcess) and
           not (LDebugger.CurrentProcess.ProcessState in [psNothing, psTerminated, psNoProcess]) then
@@ -495,6 +533,9 @@ begin
         ]);
         if not Assigned(LAction) then
           raise EInvalidOperation.Create('Die IDE-Aktion zum Starten mit Debugger wurde nicht gefunden.');
+        // Run can cause an implicit rebuild even when build_first was false.
+        RequireWritableBuildClosure(LProject, LApproval, False);
+        RequireWritableModifiedEditors;
         LStarted := LAction.Execute;
       end);
 

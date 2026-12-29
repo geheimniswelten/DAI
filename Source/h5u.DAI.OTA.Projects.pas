@@ -43,6 +43,8 @@ uses
   h5u.DAI.OTA.Creators,
   h5u.DAI.OTA.Helpers,
   h5u.DAI.OTA.ProjectSummary,
+  h5u.DAI.OTA.Permissions,
+  h5u.DAI.Permissions.FileGuard,
   h5u.DAI.Permissions.Manager,
   h5u.DAI.Settings;
 
@@ -152,23 +154,6 @@ begin
   Result := LConfirmed;
 end;
 
-function IsProjectGroupFile(const AFileName: string): Boolean;
-var
-  LExtension: string;
-begin
-  LExtension := TPath.GetExtension(AFileName);
-  Result := SameText(LExtension, '.groupproj') or SameText(LExtension, '.bdsgroup') or SameText(LExtension, '.bpg');
-end;
-
-function IsProjectFile(const AFileName: string): Boolean;
-var
-  LExtension: string;
-begin
-  LExtension := TPath.GetExtension(AFileName);
-  Result := SameText(LExtension, '.dpr') or SameText(LExtension, '.dproj') or SameText(LExtension, '.dpk') or
-    SameText(LExtension, '.cbproj') or SameText(LExtension, '.bpr') or SameText(LExtension, '.bpk') or IsProjectGroupFile(AFileName);
-end;
-
 function TryCloseWorkspaceOnMainThread(const AModuleServices: IOTAModuleServices): Boolean;
 var
   LIndex: Integer;
@@ -207,6 +192,16 @@ begin
     raise EArgumentException.Create('Neue Delphi-Units müssen die Dateiendung .pas verwenden.');
 end;
 
+procedure RequireOpenableFile(const AFileName: string);
+begin
+  DAIRequireToolFileName(AFileName);
+  // Check membership before the first OTA open. An open requested by a tool
+  // must never turn an arbitrary external file into a writable IDE buffer.
+  if not TDAIOTA.IsWorkspaceFile(AFileName) and not TDAIOTA.IsReadOnlyReferenceFile(AFileName) then
+    raise EDAIAccessDenied.Create('Die Datei gehört weder zum aktuellen Arbeitsbereich noch zu den freigegebenen Referenzen.');
+  DAIRequireToolFile(AFileName);
+end;
+
 function OpenSourcePosition(const AFileName: string; const ALine, AColumn: Integer; const AActivate: Boolean): TJSONObject;
 var
   LFileName, LExtension: string;
@@ -224,9 +219,10 @@ begin
     LRequested.Col := AColumn;
 
   LFileName := TDAISettings.Instance.ExpandPath(AFileName);
+  RequireOpenableFile(LFileName);
   LExtension := TPath.GetExtension(LFileName);
   LProjectSource := SameText(LExtension, '.dpr') or SameText(LExtension, '.dpk');
-  if IsProjectFile(LFileName) and not LProjectSource then
+  if DAIIsProjectFile(LFileName) and not LProjectSource then
     raise EArgumentException.Create('Projektdateien müssen mit project_open geöffnet werden.');
 
   TDAIOTA.RunOnMainThread(
@@ -299,10 +295,11 @@ begin
   if (ALine <> 0) or (AColumn <> 0) then
     Exit(OpenSourcePosition(AFileName, ALine, AColumn, True));
   LFileName := TDAISettings.Instance.ExpandPath(AFileName);
+  RequireOpenableFile(LFileName);
   LModule := TDAIOTA.FindModuleByFileName(LFileName);
   if not Assigned(LModule) then
   begin
-    if IsProjectFile(LFileName) then
+    if DAIIsProjectFile(LFileName) then
       raise EArgumentException.Create('Projektdateien müssen mit project_open geöffnet werden.');
     Exit(OpenFile(LFileName));
   end;
@@ -324,13 +321,13 @@ var
   LProject: IOTAProject;
 begin
   // A project file may also have an open source editor. Prefer its project module.
-  if IsProjectGroupFile(AFileName) then
+  if DAIIsGroupFile(AFileName) then
   begin
     LGroup := AModuleServices.MainProjectGroup;
     if Assigned(LGroup) and TDAIOTA.SameFile(LGroup.FileName, AFileName) then
       Exit(LGroup);
   end
-  else if IsProjectFile(AFileName) then
+  else if DAIIsProjectFile(AFileName) then
   begin
     LProject := TDAIOTA.ProjectByNameOrPath(AFileName);
     if Assigned(LProject) then
@@ -464,8 +461,7 @@ begin
     raise EDAIFileAlreadyExists.CreateFmt('Die Datei existiert bereits: %s', [LFileName]);
   if TFile.Exists(ChangeFileExt(LFileName, '.dfm')) or TDAIOTA.IsFormLoadedForFile(LFileName) then
     raise EDAIFileAlreadyExists.CreateFmt('Die Formulardatei existiert bereits: %s', [ChangeFileExt(LFileName, '.dfm')]);
-  if not TDAIOTA.IsPathWithin(LFileName, TPath.GetDirectoryName(TDAIOTA.ProjectFileName(LProject))) then
-    raise EDAIAccessDenied.Create('Neue Form-Units müssen innerhalb des Projektverzeichnisses liegen.');
+  TDAIOTAPermissions.RequireUnitLocation(TDAIOTA.ProjectFileName(LProject), LFileName, True);
 
   LAncestorName := Trim(AAncestorName);
   if LAncestorName = '' then
@@ -551,6 +547,7 @@ begin
   else
     raise EArgumentException.Create('project_kind muss "console" oder "vcl" sein.');
 
+  TDAIOTAPermissions.RequireProjectLocation(eaNewProject, LFileName);
   LCreatedModule := nil;
   LProjectFileName := '';
   LMainUnitFileName := '';
@@ -578,6 +575,7 @@ begin
       end
       else
         RequireWritableModuleOnMainThread(LGroup);
+      RequireWritablePath(LFileName);
       if ASave and not ForceDirectories(LDirectory) then
         raise EInvalidOperation.Create('Das neue Projektverzeichnis konnte nicht erstellt werden.');
       LCreator := TDAIProjectCreator.Create(LGroup, LFileName, LKind, not ASave);
@@ -644,8 +642,7 @@ begin
   RequireWritablePath(LFileName);
   if TFile.Exists(LFileName) or TDAIOTA.IsFileOpenInEditor(LFileName) then
     raise EDAIFileAlreadyExists.CreateFmt('Die Datei existiert bereits: %s', [LFileName]);
-  if not TDAIOTA.IsPathWithin(LFileName, TPath.GetDirectoryName(TDAIOTA.ProjectFileName(LProject))) then
-    raise EDAIAccessDenied.Create('Neue Units müssen innerhalb des Projektverzeichnisses liegen.');
+  TDAIOTAPermissions.RequireUnitLocation(TDAIOTA.ProjectFileName(LProject), LFileName, False);
 
   LCreatedModule := nil;
   TDAIOTA.RunOnMainThread(
@@ -693,8 +690,9 @@ begin
   if (ALine <> 0) or (AColumn <> 0) then
     Exit(OpenSourcePosition(AFileName, ALine, AColumn, False));
   LFileName := TDAISettings.Instance.ExpandPath(AFileName);
+  RequireOpenableFile(LFileName);
   LProjectSource := SameText(TPath.GetExtension(LFileName), '.dpr') or SameText(TPath.GetExtension(LFileName), '.dpk');
-  if IsProjectFile(LFileName) and not LProjectSource then
+  if DAIIsProjectFile(LFileName) and not LProjectSource then
     raise EArgumentException.Create('Projektdateien müssen mit project_open geöffnet werden.');
   if not LProjectSource and not TFile.Exists(LFileName) then
     raise EDAIFileNotFound.CreateFmt('Datei nicht gefunden: %s', [LFileName]);
@@ -735,8 +733,9 @@ end;
 class function TDAIProjectService.ResolveOpenProjectFile(const AFileName: string): string;
 begin
   Result := TDAISettings.Instance.ExpandPath(AFileName);
-  if not IsProjectFile(Result) then
+  if not DAIIsProjectFile(Result) then
     raise EArgumentException.Create('Eine Projektdatei oder Projektgruppe ist erforderlich (DPR, DPK, DPROJ, GROUPPROJ oder BDSGROUP).');
+  DAIRequireToolFile(Result);
   if not TFile.Exists(Result) then
     raise EDAIFileNotFound.CreateFmt('Projektdatei nicht gefunden: %s', [Result]);
 end;
@@ -748,6 +747,7 @@ var
   LGroup: IOTAProjectGroup;
   LGroupFileName: string;
   LIsGroup: Boolean;
+  LLocation: TDAIProjectLocation;
   LModuleServices: IOTAModuleServices;
   LOpened: Boolean;
   LAlreadyOpen: Boolean;
@@ -756,7 +756,7 @@ begin
   if Assigned(AProgress) then AProgress('starting');
   LFileName := ResolveOpenProjectFile(AFileName);
 
-  LIsGroup := IsProjectGroupFile(LFileName);
+  LIsGroup := DAIIsGroupFile(LFileName);
   LReplaceWorkspace := ACloseOthers or LIsGroup;
   LOpened := False;
   LAlreadyOpen := False;
@@ -785,11 +785,19 @@ begin
         if not LReplaceWorkspace and Assigned(LModuleServices.GetActiveProject) and not Assigned(LGroup) then
           raise EInvalidOperation.Create(
             'Ein ungebundenes Projekt ohne Projektgruppe ist geöffnet. Es bleibt geschützt; zum bewussten Wechsel close_others=true verwenden.');
+        if Assigned(AProgress) then AProgress('checking_directories');
+        if LIsGroup then
+          LLocation := TDAIOTAPermissions.RequireProjectLocation(eaOpenGroup, LFileName)
+        else
+          LLocation := TDAIOTAPermissions.RequireProjectLocation(eaOpenProject, LFileName);
+        if LModuleServices.MainProjectGroup <> LGroup then
+          raise EInvalidOperation.Create('Die Projektgruppe wurde während der Berechtigungsabfrage geändert.');
         if LReplaceWorkspace then
         begin
           if Assigned(AProgress) then AProgress('closing');
           CloseWorkspaceOnMainThread(LModuleServices);
           LGroup := nil;
+          LLocation.Recheck;
         end
         else
           RequireWritableModuleOnMainThread(LGroup);
@@ -937,6 +945,7 @@ begin
   LFormFileName := TDAIOTA.FormFileName(LFileName);
   if LFormFileName = '' then
     raise EDAIFileNotFound.CreateFmt('Formulardatei nicht gefunden: %s', [LFileName]);
+  RequireOpenableFile(LFormFileName);
   LSourceEditor := TDAIOTA.EnsureFormTextEditor(LFormFileName);
   if not Assigned(LSourceEditor) then
     raise EInvalidOperation.CreateFmt('Der native IDE-Textmodus für dieses Formular ist nicht verfügbar: %s', [LFormFileName]);

@@ -12,6 +12,7 @@ uses
   Vcl.Forms,
   Vcl.StdCtrls,
   Winapi.Messages,
+  h5u.DAI.Permissions.Workspace,
   h5u.DAI.Types;
 
 const
@@ -60,6 +61,15 @@ type
     FDirectoriesAlwaysAllowedCheckBox: TCheckBox;
     FDirectoryHintLabel: TLabel;
     FProjectLabel: TLabel;
+    FPermissionScopeLabel: TLabel;
+    FWorkspaceScopeLabel: TLabel;
+    FFollowDirectoryLinks: TCheckBox;
+    FWorkspaceDefault: TCheckBox;
+    FWorkspaceParents: TComboBox;
+    FWorkspaceRoot: array[TDAIPermissionScope] of TEdit;
+    FWorkspaceDirectories: array[TDAIPermissionScope] of TMemo;
+    FWorkspaceAdd: array[TDAIPermissionScope] of TButton;
+    FLoadedWorkspace: array[TDAIPermissionScope] of TDAIWorkspaceRule;
     FPermissionProjectKey: string;
     FLoadingPermissions: Boolean;
     FPermissionComboBoxes: array[TDAIPermissionScope, TDAIPermissionCategory] of TComboBox;
@@ -103,6 +113,12 @@ type
     procedure RefreshInheritedPermissionHints;
     procedure UpdateProjectPermissionState;
     procedure LoadPermissionSettings;
+    procedure CreateWorkspaceControls(var ATop: Integer);
+    procedure WorkspaceBaseChanged(Sender: TObject);
+    procedure AddWorkspaceDirectory(Sender: TObject);
+    function WorkspaceRule(const AScope: TDAIPermissionScope): TDAIWorkspaceRule;
+    function WorkspaceChanged(const AScope: TDAIPermissionScope): Boolean;
+    procedure ValidateWorkspace;
     procedure LoadConnectionSettings;
     procedure StoreSettings(const ARefreshRegistrationHealth: Boolean);
     procedure ConnectionSettingsScopeClicked(Sender: TObject);
@@ -179,6 +195,8 @@ uses
   h5u.DAI.Localization,
   h5u.DAI.MCP.Tools,
   h5u.DAI.OTA.Helpers,
+  h5u.DAI.OTA.Permissions,
+  h5u.DAI.Permissions.Store,
   h5u.DAI.Permissions.Dialog,
   h5u.DAI.Permissions.Manager,
   h5u.DAI.PortReservations,
@@ -1344,7 +1362,7 @@ begin
   Inc(LTop, 72);
 
   NewLabel(Self, DAIText('Global', 'Global', 'Globales', 'グローバル'), 320, LTop + 4);
-  NewLabel(Self, DAIText('Aktuelles Projekt', 'Current project', 'Projet actuel', '現在のプロジェクト'), 548, LTop + 4);
+  FPermissionScopeLabel := NewLabel(Self, '', 548, LTop + 4);
   Inc(LTop, 34);
 
   for LCategory := Low(TDAIPermissionCategory) to High(TDAIPermissionCategory) do
@@ -1353,13 +1371,13 @@ begin
   LInfoLabel := NewLabel(
     Self,
     DAIText(
-      'Globale Änderungen setzen die entsprechende Auswahl des aktuellen Projekts auf „Default“. Delphi-Sourcen, GetIt und ' +
+      'Globale Änderungen setzen die Auswahl für Projekt oder Gruppe auf „Default“. Delphi-Sourcen, GetIt und ' +
         'IDE-Lesezugriffe sind immer erlaubt.',
-      'Global changes reset the corresponding current-project choice to “Default”. Reading Delphi sources, GetIt and IDE settings is ' +
+      'Global changes reset the matching project or group choice to “Default”. Reading Delphi sources, GetIt and IDE settings is ' +
         'always allowed.',
-      'Les modifications globales rétablissent le choix correspondant du projet actuel sur « Par défaut ». La lecture des sources ' +
+      'Les modifications globales rétablissent le choix correspondant du projet ou groupe sur « Par défaut ». La lecture des sources ' +
         'Delphi, de GetIt et des paramètres IDE est toujours autorisée.',
-      'グローバル設定を変更すると、現在のプロジェクトの対応する選択は「既定」に戻ります。Delphiソース、GetIt、IDE設定の読み取りは常に許可されます。'),
+      'グローバル設定を変更すると、プロジェクトまたはグループの対応する選択は「既定」に戻ります。Delphiソース、GetIt、IDE設定の読み取りは常に許可されます。'),
     24,
     LTop
   );
@@ -1368,6 +1386,7 @@ begin
   LInfoLabel.Width := 760;
   LInfoLabel.Height := 60;
   Inc(LTop, 68);
+  CreateWorkspaceControls(LTop);
 
   with NewLabel(Self, DAIText('MCP-Server', 'MCP server', 'Serveur MCP', 'MCPサーバー'), 16, LTop) do
   begin
@@ -2100,6 +2119,7 @@ begin
   if not Result then
     Exit;
   try
+    ValidateWorkspace;
     SuggestPortManagement(StrToIntDef(Trim(FPortEdit.Text), 0));
   except
     on EAbort do
@@ -2122,9 +2142,13 @@ begin
   LoadConnectionSettings;
   FDirectoriesMemo.Lines.Assign(TDAISettings.Instance.CustomReadDirectories);
   FDirectoriesAlwaysAllowedCheckBox.Checked := TDAISettings.Instance.CustomReadDirectoriesAlwaysAllowed;
-  FDirectoriesMemo.TextHint := TDAISettings.Instance.LocalizedProjectsDirectoryHint;
-  FDirectoryHintLabel.Caption := DAIText('Vorschlag für diese IDE-Sprache: ', 'Suggestion for this IDE language: ', 'Suggestion pour la langue de cet IDE : ',
-    'このIDE言語の候補: ') + TDAISettings.Instance.LocalizedProjectsDirectoryHint;
+  FFollowDirectoryLinks.Checked := TDAISettings.Instance.FollowDirectoryLinks;
+  FDirectoriesMemo.TextHint := 'D:\Delphi\ReadOnly';
+  FDirectoryHintLabel.Caption := DAIText(
+    'Je ein Ordner pro Zeile. Der Schreibschutz gilt auch dann, wenn der Ordner oben für Schreibzugriffe freigegeben ist.',
+    'One folder per line. Read-only access takes precedence over the write permissions above.',
+    'Un dossier par ligne. La lecture seule reste prioritaire sur les droits d’écriture ci-dessus.',
+    '1行に1つずつ記入してください。読み取り専用は上記の書き込み許可より優先されます。');
   RefreshServerStatus;
   LoadPermissionSettings;
   RefreshRegistrationStatus;
@@ -2228,6 +2252,185 @@ begin
   end;
 end;
 
+procedure TDAIOptionsFrame.CreateWorkspaceControls(var ATop: Integer);
+var
+  LScope: TDAIPermissionScope;
+  LLeft: Integer;
+  LName: string;
+begin
+  with NewLabel(Self, DAIText('Verzeichnisse für Lese- und Schreibzugriffe', 'Directories for reading and writing',
+    'Répertoires de lecture et d’écriture', '読み書きできるフォルダー'), 24, ATop) do
+  begin
+    Name := 'DAIWorkspaceHeading';
+    Font.Style := [fsBold];
+  end;
+  Inc(ATop, 24);
+  NewWrappedLabel(Self, DAIText(
+    'Je ein Ordner pro Zeile, einschließlich Unterordnern. Globale Pfade gelten auch zum Öffnen und Erstellen von Projekten und Gruppen. ' +
+      'Die Berechtigungen oben und der Schreibschutz gelten weiterhin. Die Pfade werden im lokalen IDE-Profil gespeichert.',
+    'One folder per line, including subfolders. Global paths also apply to opening and creating projects and groups. ' +
+      'The permissions above and read-only restrictions still apply. Paths are saved in the local IDE profile.',
+    'Un dossier par ligne, sous-dossiers inclus. Les chemins globaux couvrent aussi l’ouverture et la création de projets et de groupes. ' +
+      'Les droits ci-dessus et la lecture seule restent en vigueur. Chemins enregistrés dans le profil EDI local.',
+    '1行に1つ、サブフォルダーを含みます。グローバルパスはプロジェクトやグループを開く場合と作成する場合にも適用されます。' +
+      '上記の権限と書き込み禁止は引き続き有効です。パスはローカルIDEプロファイルに保存されます。'), 24, ATop, 744, 54);
+  Inc(ATop, 58);
+
+  NewLabel(Self, DAIText('Global · absolute Pfade', 'Global · absolute paths', 'Global · chemins absolus', 'グローバル · 絶対パス'), 24, ATop);
+  FWorkspaceScopeLabel := NewLabel(Self, '', 406, ATop);
+  Inc(ATop, 24);
+  FWorkspaceDefault := TCheckBox.Create(Self);
+  FWorkspaceDefault.Name := 'DAIWorkspaceDefault';
+  FWorkspaceDefault.Parent := Self;
+  FWorkspaceDefault.SetBounds(24, ATop, 362, 24);
+  FWorkspaceDefault.Caption := DAIText('Delphi-Projektordner einschließen', 'Include the Delphi projects folder',
+    'Inclure le dossier de projets Delphi', 'Delphiプロジェクトフォルダーを含める');
+  FWorkspaceDefault.OnClick := WorkspaceBaseChanged;
+
+  FWorkspaceParents := TComboBox.Create(Self);
+  FWorkspaceParents.Name := 'DAIWorkspaceParents';
+  FWorkspaceParents.Parent := Self;
+  FWorkspaceParents.Style := csDropDownList;
+  FWorkspaceParents.SetBounds(406, ATop, 362, 24);
+  FWorkspaceParents.Items.Add(DAIText('Ordner der Berechtigungsdatei', 'Permission file folder', 'Dossier du fichier d’autorisations', '権限ファイルのフォルダー'));
+  FWorkspaceParents.Items.Add(DAIText('Eine Ebene höher', 'One level up', 'Un niveau au-dessus', '1つ上の階層') + '  (..\)');
+  FWorkspaceParents.Items.Add(DAIText('Zwei Ebenen höher', 'Two levels up', 'Deux niveaux au-dessus', '2つ上の階層') + '  (..\..\)');
+  FWorkspaceParents.OnChange := WorkspaceBaseChanged;
+  Inc(ATop, 30);
+
+  for LScope := Low(TDAIPermissionScope) to High(TDAIPermissionScope) do
+  begin
+    LLeft := 24 + Ord(LScope) * 382;
+    LName := IfThen(LScope = psGlobal, 'DAIGlobal', 'DAIScoped');
+    FWorkspaceRoot[LScope] := TEdit.Create(Self);
+    with FWorkspaceRoot[LScope] do
+    begin
+      Name := LName + 'WorkspaceRoot';
+      Parent := Self;
+      SetBounds(LLeft, ATop, 362, 24);
+      ReadOnly := True;
+      ParentColor := True;
+      ShowHint := True;
+    end;
+    FWorkspaceDirectories[LScope] := TMemo.Create(Self);
+    with FWorkspaceDirectories[LScope] do
+    begin
+      Name := LName + 'WriteDirectories';
+      Parent := Self;
+      SetBounds(LLeft, ATop + 29, 362, 94);
+      ScrollBars := ssBoth;
+      WordWrap := False;
+      BorderStyle := bsSingle;
+      OnKeyDown := StatusMemoKeyDown;
+      TextHint := IfThen(LScope = psGlobal, 'D:\Delphi\Shared', '..\Shared');
+    end;
+    FWorkspaceAdd[LScope] := TButton.Create(Self);
+    with FWorkspaceAdd[LScope] do
+    begin
+      Name := LName + 'AddDirectory';
+      Parent := Self;
+      SetBounds(LLeft, ATop + 129, 188, 26);
+      Caption := DAIText('Ordner hinzufügen …', 'Add folder…', 'Ajouter un dossier…', 'フォルダーを追加…');
+      Tag := Ord(LScope);
+      OnClick := AddWorkspaceDirectory;
+    end;
+  end;
+  Inc(ATop, 164);
+  FFollowDirectoryLinks := TCheckBox.Create(Self);
+  FFollowDirectoryLinks.Name := 'DAIFollowDirectoryLinks';
+  FFollowDirectoryLinks.Parent := Self;
+  FFollowDirectoryLinks.SetBounds(24, ATop, 744, 24);
+  FFollowDirectoryLinks.Caption := DAIText('Verzeichnisverknüpfungen folgen (global)', 'Follow directory links (global)',
+    'Suivre les liens de dossiers (global)', 'ディレクトリリンクをたどる（全体）');
+  Inc(ATop, 26);
+  NewWrappedLabel(Self, DAIText(
+    'Auch Ziele außerhalb freigegebener Ordner sind über Junctions und symbolische Ordnerlinks erreichbar. Nur für vertrauenswürdige Ordner aktivieren.',
+    'Junctions and directory symlinks can lead outside allowed folders. Enable only for trusted folders.',
+    'Les jonctions et liens de dossiers peuvent mener hors des dossiers autorisés. Activez cette option uniquement pour des dossiers de confiance.',
+    'ジャンクションやフォルダーのシンボリックリンクから許可範囲外にもアクセスできます。信頼するフォルダーでのみ有効にしてください。'), 24, ATop, 744, 44);
+  Inc(ATop, 54);
+end;
+
+procedure TDAIOptionsFrame.AddWorkspaceDirectory(Sender: TObject);
+var
+  LDialog: TFileOpenDialog;
+  LMemo: TMemo;
+begin
+  LMemo := FWorkspaceDirectories[TDAIPermissionScope(TButton(Sender).Tag)];
+  if not LMemo.Enabled then
+    Exit;
+  LDialog := TFileOpenDialog.Create(nil);
+  try
+    LDialog.Options := [fdoPickFolders, fdoPathMustExist, fdoNoChangeDir];
+    if LDialog.Execute(Handle) and (LMemo.Lines.IndexOf(LDialog.FileName) < 0) then
+      LMemo.Lines.Add(LDialog.FileName);
+  finally
+    LDialog.Free;
+  end;
+end;
+
+function TDAIOptionsFrame.WorkspaceRule(const AScope: TDAIPermissionScope): TDAIWorkspaceRule;
+begin
+  Result := Default(TDAIWorkspaceRule);
+  if AScope = psGlobal then
+    Result.IncludeDefault := FWorkspaceDefault.Checked
+  else
+    Result.ParentLevels := FWorkspaceParents.ItemIndex;
+  Result.Directories := Trim(FWorkspaceDirectories[AScope].Text);
+end;
+
+procedure TDAIOptionsFrame.WorkspaceBaseChanged(Sender: TObject);
+var
+  LScope: TDAIPermissionScope;
+  LRule: TDAIWorkspaceRule;
+  LPath: string;
+begin
+  if FLoadingPermissions then
+    Exit;
+  for LScope := Low(TDAIPermissionScope) to High(TDAIPermissionScope) do
+  begin
+    LRule := WorkspaceRule(LScope);
+    LPath := '';
+    try
+      if (LScope = psGlobal) or (FPermissionProjectKey <> '') then
+        LPath := LRule.BaseDirectory(PermissionContext(LScope).ProjectKey);
+    except
+      on E: EArgumentException do
+        LPath := E.Message;
+    end;
+    FWorkspaceRoot[LScope].Text := LPath;
+    FWorkspaceRoot[LScope].Hint := LPath;
+  end;
+end;
+
+function TDAIOptionsFrame.WorkspaceChanged(const AScope: TDAIPermissionScope): Boolean;
+var
+  LRule: TDAIWorkspaceRule;
+begin
+  LRule := WorkspaceRule(AScope);
+  Result := (LRule.ParentLevels <> FLoadedWorkspace[AScope].ParentLevels) or
+    (LRule.IncludeDefault <> FLoadedWorkspace[AScope].IncludeDefault) or
+    (LRule.Directories <> FLoadedWorkspace[AScope].Directories);
+end;
+
+procedure TDAIOptionsFrame.ValidateWorkspace;
+var
+  LCategory: TDAIPermissionCategory;
+  LScope: TDAIPermissionScope;
+begin
+  if (FPermissionProjectKey <> '') and not SameText(FPermissionProjectKey, TDAIOTAPermissions.CurrentOwner) then
+    for LCategory := Low(TDAIPermissionCategory) to High(TDAIPermissionCategory) do
+      if FPermissionModified[psProject, LCategory] or WorkspaceChanged(psProject) then
+        raise EInvalidOperation.Create(DAIText(
+          'Projekt oder Gruppe hat gewechselt. Bitte die Optionen erneut öffnen.',
+          'The project or group has changed. Reopen the options.',
+          'Le projet ou le groupe a changé. Rouvrez les options.',
+          'プロジェクトまたはグループが変わりました。オプションを開き直してください。'));
+  for LScope := Low(TDAIPermissionScope) to High(TDAIPermissionScope) do
+    if WorkspaceChanged(LScope) then
+      TDAIWorkspace.Validate(PermissionContext(LScope).ProjectKey, WorkspaceRule(LScope), FFollowDirectoryLinks.Checked);
+end;
+
 procedure TDAIOptionsFrame.LoadPermissionSettings;
 var
   LCategory: TDAIPermissionCategory;
@@ -2236,12 +2439,22 @@ var
   LLevel: TDAIPermissionLevel;
   LScope: TDAIPermissionScope;
 begin
-  FPermissionProjectKey := TDAIOTA.ActiveProjectFileName;
+  FPermissionProjectKey := TDAIOTAPermissions.CurrentOwner;
   FLoadingPermissions := True;
   try
     for LScope := Low(TDAIPermissionScope) to High(TDAIPermissionScope) do
     begin
       LContext := PermissionContext(LScope);
+      if (LScope = psGlobal) or (LContext.ProjectKey <> '') then
+        FLoadedWorkspace[LScope] := TDAIWorkspace.Load(LContext.ProjectKey)
+      else
+        FLoadedWorkspace[LScope] := Default(TDAIWorkspaceRule);
+      if LScope = psGlobal then
+        FWorkspaceDefault.Checked := FLoadedWorkspace[LScope].IncludeDefault
+      else
+        FWorkspaceParents.ItemIndex := FLoadedWorkspace[LScope].ParentLevels;
+      FWorkspaceDirectories[LScope].Text := FLoadedWorkspace[LScope].Directories;
+      FLoadedWorkspace[LScope] := WorkspaceRule(LScope);
       for LCategory := Low(TDAIPermissionCategory) to High(TDAIPermissionCategory) do
       begin
         if (LScope = psGlobal) and (LCategory = pcReferenceRead) then
@@ -2263,6 +2476,7 @@ begin
     FLoadingPermissions := False;
   end;
   UpdateProjectPermissionState;
+  WorkspaceBaseChanged(nil);
   RefreshInheritedPermissionHints;
 end;
 
@@ -2271,7 +2485,17 @@ var
   LAvailable: Boolean;
   LCategory: TDAIPermissionCategory;
 begin
-  LAvailable := (FPermissionProjectKey <> '') and SameText(FPermissionProjectKey, TDAIOTA.ActiveProjectFileName);
+  LAvailable := (FPermissionProjectKey <> '') and SameText(FPermissionProjectKey, TDAIOTAPermissions.CurrentOwner);
+  if DAIIsGroupFile(FPermissionProjectKey) then
+    FPermissionScopeLabel.Caption := DAIText('Projektgruppe', 'Project group', 'Groupe de projets', 'プロジェクトグループ')
+  else
+    FPermissionScopeLabel.Caption := DAIText('Aktuelles Projekt', 'Current project', 'Projet actuel', '現在のプロジェクト');
+  FWorkspaceScopeLabel.Caption := FPermissionScopeLabel.Caption + DAIText(' · auch relative Pfade', ' · relative paths allowed',
+    ' · chemins relatifs admis', ' · 相対パスも可');
+  FWorkspaceParents.Enabled := LAvailable;
+  FWorkspaceRoot[psProject].Enabled := LAvailable;
+  FWorkspaceDirectories[psProject].Enabled := LAvailable;
+  FWorkspaceAdd[psProject].Enabled := LAvailable;
   for LCategory := Low(TDAIPermissionCategory) to High(TDAIPermissionCategory) do
   begin
     FPermissionComboBoxes[psGlobal, LCategory].Enabled := LCategory <> pcReferenceRead;
@@ -2280,10 +2504,10 @@ begin
     FPermissionButtons[LCategory].Hint := PermissionCategoryCaption(LCategory) + ' – ' +
       IfThen(LAvailable and not DAIPermissionCategoryIsGlobal(LCategory),
         DAIText(
-          'Berechtigung für das angezeigte Projekt oder global auswählen',
-          'Select a permission for the displayed project or globally',
-          'Choisir une autorisation pour le projet affiché ou globalement',
-          '表示中のプロジェクトまたはグローバルの権限を選択'), DAIText('globale Berechtigung auswählen', 'Select a global permission', 'Choisir une autorisation globale', 'グローバル権限を選択'));
+          'Berechtigung für den angezeigten Bereich oder global auswählen',
+          'Select a permission for this scope or globally',
+          'Choisir une autorisation pour cette portée ou globalement',
+          '表示中の範囲またはグローバルの権限を選択'), DAIText('globale Berechtigung auswählen', 'Select a global permission', 'Choisir une autorisation globale', 'グローバル権限を選択'));
     if LCategory = pcReferenceRead then
       FPermissionComboBoxes[psGlobal, LCategory].Hint := DAIText(
         'Delphi-Sourcen, GetIt-Projekte und IDE-Optionen dürfen immer gelesen werden.',
@@ -2292,8 +2516,9 @@ begin
         'Delphiソース、GetItプロジェクト、IDE設定の読み取りは常に許可されます。');
   end;
   if LAvailable then
-    FProjectLabel.Caption := DAIText('Aktuelles Projekt: ', 'Current project: ', 'Projet actuel : ', '現在のプロジェクト: ') + FPermissionProjectKey + sLineBreak +
-      DAIText('Projektdatei: ', 'Project file: ', 'Fichier du projet : ', 'プロジェクトファイル: ') + ChangeFileExt(FPermissionProjectKey, '.dai.permissions.json')
+    FProjectLabel.Caption := FPermissionScopeLabel.Caption + ': ' + FPermissionProjectKey + sLineBreak +
+      DAIText('Berechtigungsdatei: ', 'Permission file: ', 'Fichier des autorisations : ', '権限ファイル: ') +
+      TDAIPermissionStore.ProjectSettingsFileName(FPermissionProjectKey)
   else if TDAIOTA.ActiveProjectFileName = '' then
     FProjectLabel.Caption := DAIText(
       'Kein aktives Projekt. Projektberechtigungen sind deaktiviert.',
@@ -2661,16 +2886,12 @@ var
   LError: string;
   LManager: TDAIPortReservations;
   LActivePort: Integer;
+  LReview, LPreviousFollow: Boolean;
 begin
   UpdateProjectPermissionState;
-  if (FPermissionProjectKey <> '') and not SameText(FPermissionProjectKey, TDAIOTA.ActiveProjectFileName) then
-    for LCategory := Low(TDAIPermissionCategory) to High(TDAIPermissionCategory) do
-      if FPermissionModified[psProject, LCategory] then
-        raise EInvalidOperation.Create(DAIText(
-          'Das aktive Projekt hat gewechselt. Projektberechtigungen wurden nicht gespeichert; die Optionen erneut öffnen.',
-          'The active project has changed. Project permissions were not saved; reopen the options.',
-          'Le projet actif a changé. Les autorisations du projet n’ont pas été enregistrées ; rouvrez les options.',
-          'アクティブなプロジェクトが変わりました。プロジェクトの権限は保存されていません。オプションを開き直してください。'));
+  ValidateWorkspace;
+  LPreviousFollow := TDAISettings.Instance.FollowDirectoryLinks;
+  LReview := False;
   LPort := StrToIntDef(Trim(FPortEdit.Text), 0);
   LToken := Trim(FTokenEdit.Text);
   if not TDAIRuntime.ValidateServerConfiguration(LPort, LToken, LError) then
@@ -2707,8 +2928,10 @@ begin
   if SelectedManualClients <> FManualClientsLoaded[FUseSharedConnectionSettingsCheckBox.Checked] then
     TDAISettings.Instance.ManualClientRegistrations := SelectedManualClients;
   try
+    TDAISettings.Instance.FollowDirectoryLinks := FFollowDirectoryLinks.Checked;
     TDAISettings.Instance.Save;
   except
+    TDAISettings.Instance.FollowDirectoryLinks := LPreviousFollow;
     TDAISettings.Instance.DiscardLifecycleChange;
     TDAISettings.Instance.DiscardManualRegistrationChange;
     raise;
@@ -2722,6 +2945,13 @@ begin
     if (LScope = psProject) and (FPermissionProjectKey = '') then
       Continue;
     LContext := PermissionContext(LScope);
+    if WorkspaceChanged(LScope) then
+    begin
+      TDAIWorkspace.Save(LContext.ProjectKey, WorkspaceRule(LScope));
+      FLoadedWorkspace[LScope] := WorkspaceRule(LScope);
+      if LScope = psProject then
+        LReview := True;
+    end;
     for LCategory := Low(TDAIPermissionCategory) to High(TDAIPermissionCategory) do
       if FPermissionModified[LScope, LCategory] and (LCategory <> pcReferenceRead) and
         ((LScope = psGlobal) or not DAIPermissionCategoryIsGlobal(LCategory)) then
@@ -2734,9 +2964,14 @@ begin
             PermissionLevelFromCombo(FPermissionComboBoxes[LScope, LCategory]),
             LContext
           );
+        if (LScope = psProject) and ((FPermissionComboBoxes[LScope, LCategory].ItemIndex = 6) or
+          (PermissionLevelFromCombo(FPermissionComboBoxes[LScope, LCategory]) in [plNever, plAsk, plAlways])) then
+          LReview := True;
         FPermissionModified[LScope, LCategory] := False;
       end;
   end;
+  if LReview then
+    TDAIOTAPermissions.ReviewChanges(FPermissionProjectKey);
 
   if not TDAIRuntime.ApplySettings then
     TaskMessageDlg('DAI', TDAIRuntime.LastServerError, mtWarning, [mbOK], 0);

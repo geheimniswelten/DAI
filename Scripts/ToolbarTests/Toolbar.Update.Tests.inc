@@ -17,7 +17,7 @@ begin
   TDAIIDEToolbar.Refresh;
   CheckHealthGlyph('Inactive', 'An update set before Install does not override Pause when the toolbar becomes ready');
   CheckUpdateHint('2.0.5');
-  Check(Pos('kein aktiver Port', GHost.DAIAction.Hint) > 0, 'The update hint still describes the inactive runtime');
+  Check(Pos('abgemeldet. Gespeicherter HTTP-Port', GHost.DAIAction.Hint) > 0, 'The update hint still describes the inactive runtime');
   LHealthCount := TDAIClientRegistration.HealthCount;
   TDAIIDEToolbar.SetUpdateAvailable(True, '2.0.6');
   CheckHealthGlyph('Inactive', 'Changing the available version retains Pause while inactive');

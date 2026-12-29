@@ -12,6 +12,9 @@ type
   EDAIFileAlreadyExists = class(EDAIError);
   EDAIExecutableNotFound = class(EDAIFileNotFound);
 
+  TDAIExternalAction = (eaRead, eaWrite, eaUnit, eaForm, eaNewProject, eaNewProjectFile, eaOpenProject, eaOpenGroup);
+  TDAIGroupDecision = (gdKeep, gdFollow, gdIgnore);
+
   TDAIPermissionCategory = (
     pcReferenceRead,
     pcIDEOptions,
@@ -56,6 +59,8 @@ type
     DurationMs: Int64;
   end;
 
+function DAIIsGroupFile(const AFileName: string): Boolean;
+function DAIIsProjectFile(const AFileName: string): Boolean;
 function DAIPermissionCategoryIsGlobal(const ACategory: TDAIPermissionCategory): Boolean;
 function DAIPermissionCategoryName(const ACategory: TDAIPermissionCategory): string;
 function DAIPermissionCategoryKey(const ACategory: TDAIPermissionCategory): string;
@@ -65,6 +70,23 @@ function DAIPermissionLevelFromKey(const AValue: string): TDAIPermissionLevel;
 function DAIPermissionLevelRank(const ALevel: TDAIPermissionLevel): Integer;
 
 implementation
+
+function DAIIsGroupFile(const AFileName: string): Boolean;
+var
+  LExt: string;
+begin
+  LExt := ExtractFileExt(AFileName);
+  Result := SameText(LExt, '.groupproj') or SameText(LExt, '.bdsgroup') or SameText(LExt, '.bpg');
+end;
+
+function DAIIsProjectFile(const AFileName: string): Boolean;
+var
+  LExtension: string;
+begin
+  LExtension := ExtractFileExt(AFileName);
+  Result := SameText(LExtension, '.dpr') or SameText(LExtension, '.dproj') or SameText(LExtension, '.dpk') or
+    SameText(LExtension, '.cbproj') or SameText(LExtension, '.bpr') or SameText(LExtension, '.bpk') or DAIIsGroupFile(AFileName);
+end;
 
 function DAIPermissionCategoryIsGlobal(const ACategory: TDAIPermissionCategory): Boolean;
 begin

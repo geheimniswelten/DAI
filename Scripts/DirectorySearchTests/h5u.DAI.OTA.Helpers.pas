@@ -35,6 +35,11 @@ type
     class procedure RunOnMainThread(const AAction: TThreadProcedure); static;
     class procedure RequireNoReparseWritePath(const AFileName: string); static;
     class function NormalizeFileName(const AFileName: string): string; static;
+    class var ExternalApproval: string;
+    class var ExternalRequests: Integer;
+    class var LastExternalWrite: Boolean;
+    class procedure RequireNewProjectFile(const AFileName: string); static;
+    class procedure RequireExternalFile(const AFileName: string; const AWrite: Boolean); static;
     class function IsWorkspaceFile(const AFileName: string): Boolean; static;
     class function IsReadOnlyReferenceFile(const AFileName: string): Boolean; static;
     class function IsPathWithin(const AFileName, ARoot: string): Boolean; static;
@@ -62,6 +67,7 @@ uses
   System.Generics.Defaults,
   System.IOUtils,
   System.SysUtils,
+  h5u.DAI.Types,
   h5u.DAI.Settings,
   h5u.DAI.Text.Encoding;
 
@@ -187,6 +193,20 @@ end;
 class function TDAIOTA.NormalizeFileName(const AFileName: string): string;
 begin
   Result := ExcludeTrailingPathDelimiter(TPath.GetFullPath(AFileName));
+end;
+
+class procedure TDAIOTA.RequireNewProjectFile(const AFileName: string);
+begin
+  RequireExternalFile(AFileName, True);
+end;
+
+class procedure TDAIOTA.RequireExternalFile(const AFileName: string; const AWrite: Boolean);
+begin
+  Inc(ExternalRequests);
+  LastExternalWrite := AWrite;
+  if (ExternalApproval = '') or not SameText(ExternalApproval, AFileName) then
+    raise EDAIAccessDenied.Create('No approval for this external file.');
+  ExternalApproval := '';
 end;
 
 class function TDAIOTA.IsWorkspaceFile(const AFileName: string): Boolean;

@@ -43,6 +43,7 @@ uses
   h5u.DAI.Consts,
   h5u.DAI.OTA.Files,
   h5u.DAI.OTA.Helpers,
+  h5u.DAI.Permissions.FileGuard,
   h5u.DAI.Settings,
   h5u.DAI.Symbols.Parser,
   h5u.DAI.Symbols.Store;
@@ -305,11 +306,20 @@ begin
     while (LStack.Count > 0) and not TIndexThreadAccess(AWorker).Terminated do
     begin
       LDirectory := LStack.Pop;
-      if LDirectories.ContainsKey(LDirectory) then
+      if DAIFollowDirectoryLinks then
+      begin
+        DAIRequireWorkspacePath(LDirectory, True);
+        LKey := DAIDirectoryKey(LDirectory);
+      end
+      else
+      begin
+        if (GetFileAttributes(PChar(LDirectory)) and FILE_ATTRIBUTE_REPARSE_POINT) <> 0 then
+          Continue;
+        LKey := LDirectory;
+      end;
+      if LDirectories.ContainsKey(LKey) then
         Continue;
-      LDirectories.Add(LDirectory, 0);
-      if (GetFileAttributes(PChar(LDirectory)) and FILE_ATTRIBUTE_REPARSE_POINT) <> 0 then
-        Continue;
+      LDirectories.Add(LKey, 0);
       LFoundResult := FindFirst(IncludeTrailingPathDelimiter(LDirectory) + '*', faAnyFile, LSearch);
       if LFoundResult <> 0 then
       begin
@@ -321,7 +331,8 @@ begin
         repeat
           if TIndexThreadAccess(AWorker).Terminated then
             Break;
-          if (LSearch.Name <> '.') and (LSearch.Name <> '..') and ((LSearch.FindData.dwFileAttributes and FILE_ATTRIBUTE_REPARSE_POINT) = 0) then
+          if (LSearch.Name <> '.') and (LSearch.Name <> '..') and
+            (((LSearch.FindData.dwFileAttributes and FILE_ATTRIBUTE_REPARSE_POINT) = 0) or (DAIFollowDirectoryLinks and ((LSearch.Attr and faDirectory) <> 0))) then
           begin
             LFileName := TPath.Combine(LDirectory, LSearch.Name);
             if (LSearch.Attr and faDirectory) <> 0 then

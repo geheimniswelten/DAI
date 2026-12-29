@@ -45,6 +45,7 @@ uses
   System.IOUtils,
   System.SysUtils,
   Winapi.Windows,
+  h5u.DAI.Permissions.FileGuard,
   h5u.DAI.Source.View,
   h5u.DAI.Text.Encoding;
 
@@ -433,6 +434,20 @@ begin
     end;
     if (LAttributes and FILE_ATTRIBUTE_REPARSE_POINT) <> 0 then
     begin
+      if DAIFollowDirectoryLinks and ((LAttributes and FILE_ATTRIBUTE_DIRECTORY) <> 0) then
+      begin
+        try
+          DAIRequireWorkspacePath(APath, True);
+          AReason := '';
+          Exit(True);
+        except
+          on E: Exception do
+          begin
+            AReason := E.Message;
+            Exit(False);
+          end;
+        end;
+      end;
       AReason := 'Reparse point skipped.';
       Exit(False);
     end;
@@ -462,11 +477,21 @@ end;
 
 function TSourceSearchRun.IsReadOnlyReference(const AFileName: string): Boolean;
 var
-  LRoot: string;
+  LRoot, LTarget: string;
 begin
   for LRoot in FReadOnlyRoots do
     if PathIsWithin(AFileName, LRoot) then
       Exit(True);
+  if DAIFollowDirectoryLinks and (FReadOnlyRoots.Count > 0) then
+    try
+      LTarget := DAIResolvedWorkspacePath(AFileName);
+      for LRoot in FReadOnlyRoots do
+        if PathIsWithin(LTarget, LRoot) or (TDirectory.Exists(LRoot) and PathIsWithin(LTarget, DAIDirectoryKey(LRoot))) then
+          Exit(True);
+    except
+      // An unavailable snapshot path cannot establish write access.
+      Exit(True);
+    end;
   Result := False;
 end;
 
@@ -747,7 +772,7 @@ end;
 procedure TSourceSearchRun.SearchRoot(const ARoot: string);
 var
   LStack: TStack<string>;
-  LDirectory: string;
+  LDirectory, LKey: string;
   LFileName: string;
   LReason: string;
   LSearch: TSearchRec;
@@ -766,9 +791,18 @@ begin
     while (LStack.Count > 0) and BudgetAvailable do
     begin
       LDirectory := LStack.Pop;
-      if FVisitedDirectories.ContainsKey(LDirectory) then
+      try
+        LKey := DAIDirectoryKey(LDirectory);
+      except
+        on E: Exception do
+        begin
+          AddError(LDirectory, E.Message);
+          Continue;
+        end;
+      end;
+      if FVisitedDirectories.ContainsKey(LKey) then
         Continue;
-      FVisitedDirectories.Add(LDirectory, True);
+      FVisitedDirectories.Add(LKey, True);
       LFindResult := FindFirst(IncludeTrailingPathDelimiter(LDirectory) + '*', faAnyFile, LSearch);
       if LFindResult <> 0 then
       begin
@@ -787,6 +821,8 @@ begin
           begin
             if (LSearch.Attr and faDirectory) = 0 then
               SearchFile(LFileName)
+            else if DAIFollowDirectoryLinks and DiskPathAllowed(LFileName, LReason) then
+              LStack.Push(LFileName)
             else
               AddError(LFileName, 'Reparse directory skipped.');
             Continue;

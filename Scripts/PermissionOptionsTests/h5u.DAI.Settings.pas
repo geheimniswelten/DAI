@@ -8,6 +8,7 @@ type
     class var FInstance: TDAISettings;
   public
     RegistryRoot: string;
+    LocalizedProjectsDirectoryHint: string;
     class constructor Initialize;
     class destructor Finalize;
     class function Instance: TDAISettings; static;

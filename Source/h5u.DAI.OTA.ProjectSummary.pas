@@ -14,6 +14,7 @@ type
   end;
 
 function SavedProjectGroupMembership(const AGroupFileName, AProjectFileName: string): TDAISavedGroupMembership;
+function SavedGroupProjects(const AGroupFileName: string; out AFiles: TArray<string>): Boolean;
 
 implementation
 
@@ -168,7 +169,7 @@ begin
     Result := '';
 end;
 
-function ProjectMembershipFromText(const AText, AGroupDirectory, AProjectPath: string): TDAISavedGroupMembership;
+function ProjectMembershipFromText(const AText, AGroupDirectory, AProjectPath: string; const AFiles: TStrings = nil): TDAISavedGroupMembership;
 var
   LDocument: IXMLDocument;
   LRoot, LGroup, LNode: IXMLNode;
@@ -207,6 +208,8 @@ begin
         if (LPath = '') or LGroup.HasAttribute('Condition') or LNode.HasAttribute('Condition') or
           LNode.HasAttribute('Exclude') or LNode.HasAttribute('Remove') or LNode.HasAttribute('Update') then
           LAmbiguous := True
+        else if Assigned(AFiles) then
+          AFiles.Add(LPath)
         else if SameText(LPath, AProjectPath) then
           Exit(sgmMember);
       end;
@@ -229,6 +232,35 @@ begin
     Result := sgmUnknown
   else
     Result := sgmAbsent;
+end;
+
+function SavedGroupProjects(const AGroupFileName: string; out AFiles: TArray<string>): Boolean;
+var
+  LFiles: TStringList;
+  LFormat: TDAITextFileFormat;
+  LText: string;
+begin
+  AFiles := [];
+  Result := False;
+  if not SameText(TPath.GetExtension(AGroupFileName), '.groupproj') then
+    Exit;
+  LFiles := TStringList.Create;
+  try
+    LFiles.Sorted := True;
+    LFiles.Duplicates := dupIgnore;
+    LFiles.CaseSensitive := False;
+    try
+      LText := TDAITextEncoding.ReadFile(AGroupFileName, LFormat, CDAIMaxTextFileBytes);
+      Result := ProjectMembershipFromText(LText, TPath.GetDirectoryName(AGroupFileName), '', LFiles) <> sgmUnknown;
+      AFiles := LFiles.ToStringArray;
+    except
+      // Unresolved includes never count as a verified member list.
+      AFiles := [];
+      Result := False;
+    end;
+  finally
+    LFiles.Free;
+  end;
 end;
 
 function SavedProjectGroupMembership(const AGroupFileName, AProjectFileName: string): TDAISavedGroupMembership;

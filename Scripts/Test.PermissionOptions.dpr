@@ -10,10 +10,12 @@ uses
   System.Win.Registry,
   Winapi.Windows,
   h5u.DAI.Settings,
+  h5u.DAI.OTA.Permissions,
   h5u.DAI.Types,
   h5u.DAI.Permissions.Dialog,
   h5u.DAI.Permissions.Manager,
-  h5u.DAI.Permissions.Store;
+  h5u.DAI.Permissions.Store,
+  h5u.DAI.Permissions.Workspace;
 
 var
   CheckCount: Integer;
@@ -327,6 +329,175 @@ begin
   ExpectResetFailure(LProject, 'future project policy is protected from changes');
 end;
 
+procedure TestRedirectedPolicy;
+var
+  LOther, LPolicy, LOriginal: string;
+  LProject: TDAIRequestContext;
+  LDenied: Boolean;
+begin
+  LProject := Context(TPath.Combine(FixtureDirectory, 'Linked.dproj'));
+  LPolicy := TDAIPermissionStore.ProjectSettingsFileName(LProject.ProjectKey);
+  LOther := TPath.Combine(FixtureDirectory, 'Original.json');
+  LOriginal := '{"version":2,"permissions":{"project_read":"always"}}';
+  TFile.WriteAllText(LOther, LOriginal, TEncoding.UTF8);
+  if not CreateHardLink(PChar(LPolicy), PChar(LOther), nil) then
+  begin
+    Writeln('SKIP: the temporary volume does not support hard links.');
+    Exit;
+  end;
+  LDenied := False;
+  try
+    TDAIPermissionStore.SetLevel(pcProjectRead, LProject.ProjectKey, plNever);
+  except
+    on E: EDAIAccessDenied do LDenied := True;
+  end;
+  Check(LDenied, 'a permissions dialog cannot overwrite an unrelated file linked to the policy');
+  Check(TDAIPermissionStore.GetLevel(pcProjectRead, LProject.ProjectKey) = plAsk, 'redirected policies cannot supply elevated permissions');
+  ExpectResetFailure(LProject, 'reset also rejects a linked policy');
+  Check(TFile.ReadAllText(LOther, TEncoding.UTF8) = LOriginal, 'link target remains unchanged');
+end;
+
+procedure TestWorkspace;
+var
+  LProject, LOther, LGroup, LGroupB, LDefault, LRoot, LFile: string;
+  LRule: TDAIWorkspaceRule;
+  LRoots: TArray<string>;
+
+  procedure Refuse(const AOwner, ALine: string; const AParents: Integer);
+  var
+    LBadRule: TDAIWorkspaceRule;
+    LRejected: Boolean;
+  begin
+    LRejected := False;
+    LBadRule := Default(TDAIWorkspaceRule);
+    LBadRule.Directories := ALine;
+    LBadRule.ParentLevels := AParents;
+    try
+      LBadRule.Roots(AOwner);
+    except
+      on E: EArgumentException do LRejected := True;
+    end;
+    Check(LRejected, 'invalid workspace root: ' + ALine);
+  end;
+
+begin
+  LRoot := TPath.Combine(FixtureDirectory, 'Repo');
+  LProject := TPath.Combine(LRoot, 'Apps\One\Test.dproj');
+  LOther := TPath.Combine(LRoot, 'Apps\Two\Test.dproj');
+  LGroup := TPath.Combine(LRoot, 'Groups\One\Test.groupproj');
+  LGroupB := TPath.Combine(LRoot, 'Groups\Two\Test.groupproj');
+  LDefault := TPath.Combine(FixtureDirectory, 'Projekte');
+  TDAISettings.Instance.LocalizedProjectsDirectoryHint := LDefault;
+  LFile := TPath.Combine(LRoot, 'Shared\Unit.pas');
+  Check(TDAIWorkspace.Contains('', LDefault + '\New\App.dproj'), 'default directory includes future descendants');
+  Check(not TDAIWorkspace.Contains('', LDefault + 'Other\App.dproj'), 'sibling prefix not accepted');
+  Check(not TDAIWorkspace.Contains('', LDefault + '\..\Elsewhere\App.dproj'), 'parent traversal resolved first');
+  Check(not TDAIWorkspace.Contains('', LFile), 'project root not implicitly global');
+  Check(TDAIWorkspace.Contains(LProject, LProject), 'own project lies inside its root');
+  Check(not TDAIWorkspace.Contains(LProject, LOther), 'no parent access by default');
+  LRule := TDAIWorkspace.Load(LProject);
+  LRule.ParentLevels := 1;
+  TDAIWorkspace.Save(LProject, LRule);
+  Check(TDAIWorkspace.Contains(LProject, LOther), 'one level up covers sibling project');
+  Check(TDAIWorkspace.Contains(ChangeFileExt(LProject, '.dpk'), LOther), 'package source and project file share the same scoped grants');
+  Check(not TDAIWorkspace.Contains(LProject, LFile), 'one level up does not mean two');
+  Check(not TDAIWorkspace.Contains(LOther, LProject), 'same filename in another directory is isolated');
+  LRule.ParentLevels := 2;
+  LRule.Directories := '..\..\..\External' + sLineBreak + '..\..\..\EXTERNAL\' + sLineBreak + 'Local';
+  TDAIWorkspace.Save(LProject, LRule);
+  LRoots := TDAIWorkspace.Roots(LProject.ToUpperInvariant);
+  Check(Length(LRoots) = 3, 'case insensitive duplicate discarded');
+  Check(SameText(LRoots[0], LRoot), 'two levels up relative to project');
+  Check(SameText(LRoots[1], TPath.Combine(FixtureDirectory, 'External')), 'relative additional directory resolved');
+  Check(SameText(LRoots[2], TPath.Combine(ExtractFileDir(LProject), 'Local')), 'relative path independent of selected parent depth');
+  Check(TDAIWorkspace.Contains(LProject, LFile), 'two levels up covers common sources');
+  Check(not TDAIWorkspace.Contains('', LFile), 'project permission cannot open a new project globally');
+  LRule.ParentLevels := 1;
+  LRule.Directories := '..\..\Shared';
+  TDAIWorkspace.Save(LGroup, LRule);
+  Check(TDAIWorkspace.Contains(LGroup, LFile), 'group has its own paths');
+  Check(not TDAIWorkspace.Contains(LGroupB, LFile), 'different group with same name is isolated');
+  TDAIWorkspace.Save(LProject, Default(TDAIWorkspaceRule));
+  Check(not TDAIWorkspace.Contains(LProject, LFile), 'standalone does not inherit group grants');
+  Check(TDAIWorkspace.Contains(LGroup, LFile), 'reset of project leaves group intact');
+  LRule := Default(TDAIWorkspaceRule);
+  LRule.Directories := TPath.Combine(LRoot, 'Shared');
+  TDAIWorkspace.Save('', LRule);
+  Check(TDAIWorkspace.Contains('', LFile), 'global explicit path');
+  Check(not TDAIWorkspace.Contains('', LDefault + '\New\App.dproj'), 'IDE default can be disabled');
+  TDAIWorkspace.Save('', Default(TDAIWorkspaceRule));
+  LRoots := TDAIWorkspace.Roots('');
+  Check(Length(LRoots) = 0, 'empty global list stays empty');
+  LRule.Directories := '';
+  LRule.IncludeDefault := True;
+  TDAIWorkspace.Save('', LRule);
+  Check(TDAIWorkspace.Contains('', LDefault + '\New\App.dproj'), 'global default restored');
+  Check(TDAIWorkspace.ProjectRoot('Untitled.dproj') = '', 'implicit project cannot grant the IDE working directory');
+  Check(TDAIWorkspace.ProjectRoot('C:\Untitled.dproj') = '', 'drive root never becomes a project directory grant');
+  Check(TDAIWorkspace.ProjectRoot(TPath.Combine(System.SysUtils.GetEnvironmentVariable('USERPROFILE'), 'Test.dproj')) = '',
+    'no implicit member grant for the entire user profile');
+  Refuse('', 'relative', 0);
+  Refuse('', 'C:\', 0);
+  Refuse(LProject, 'C:relative', 0);
+  Refuse(LProject, '\rootrelative', 0);
+  Refuse(LProject, '\\server\share', 0);
+  Refuse(LProject, '\\?\C:\Repo', 0);
+  Refuse(LProject, 'C:\repo\dir:stream', 0);
+  Refuse(LProject, '%DAI_MISSING_VARIABLE_TEST_6229%\sub', 0);
+  Refuse(LProject, 'C:\path\*', 0);
+  Refuse(LProject, '%USERPROFILE%', 0);
+  Refuse('C:\Repo\Test.dproj', '', 1);
+  Refuse(LProject, '', 3);
+  Refuse('', '', 1);
+  Refuse('Group1.groupproj', '', 0);
+end;
+
+procedure TestGroupManager;
+var
+  LGroup, LProject, LOther: TDAIRequestContext;
+  LManager: TDAIPermissionManager;
+begin
+  LGroup := Context(TPath.Combine(FixtureDirectory, 'Group.groupproj'));
+  LProject := Context(TPath.Combine(FixtureDirectory, 'Group.dproj'));
+  LOther := Context(TPath.Combine(FixtureDirectory, 'OtherGroupMember.dproj'));
+  LManager := TDAIPermissionManager.Instance;
+  LManager.ClearAllSessions;
+  TDAIPermissionStore.SetLevel(pcProjectRead, LProject.ProjectKey, plAlways);
+  TDAIPermissionStore.SetLevel(pcProjectRead, LGroup.ProjectKey, plNever);
+  TDAIPermissionStore.SetLevel(pcCompile, LGroup.ProjectKey, plAsk);
+  TDAIPermissionStore.SetLevel(pcExecute, LGroup.ProjectKey, plAsk);
+  TDAIPermissionStore.SetLevel(pcProjectWrite, LGroup.ProjectKey, plAsk);
+  TDAIOTAPermissions.TestOwner := LGroup.ProjectKey;
+  TDAIOTAPermissions.Reviews := 0;
+  try
+    Check(LManager.GetEffectiveLevel(pcProjectRead, LProject) = plNever, 'group denial overrides the member own permission');
+    Check(not LManager.Authorize(pcProjectRead, 'read', '', LProject), 'the enforcement path uses group denial');
+    TDAIPermissionDialog.QueueDecision(plSession, False);
+    Check(LManager.Authorize(pcCompile, 'compile', '', LProject), 'grant compile for the group session');
+    Check(LManager.Authorize(pcCompile, 'compile', '', LOther), 'same group session remains effective after switching active member');
+    Check(TDAIOTAPermissions.Reviews = 0, 'transient rights do not trigger member reviews');
+    TDAIPermissionDialog.QueueDecision(plAlways, False);
+    Check(LManager.Authorize(pcProjectWrite, 'write', '', LOther), 'persistent change affects group');
+    Check((TDAIPermissionStore.GetLevel(pcProjectWrite, LGroup.ProjectKey) = plAlways) and (TDAIOTAPermissions.Reviews = 1),
+      'one persistent decision reviews the group once');
+    Check(LManager.Authorize(pcProjectWrite, 'write', '', LProject), 'group grant wins regardless of active project');
+    TDAIWorkspace.RememberGroup(LProject.ProjectKey, LGroup.ProjectKey);
+    LManager.ClearProjectSession(LProject.ProjectKey);
+    Check(LManager.GetEffectiveLevel(pcCompile, LOther) = plSession, 'closing one member preserves the open group session');
+    TDAIOTAPermissions.TestOwner := '';
+    LManager.ClearProjectSession(ChangeFileExt(LProject.ProjectKey, '.dpr'));
+    Check(LManager.GetEffectiveLevel(pcCompile, LGroup) = plAsk, 'closing standalone DPR releases inherited group session');
+    TDAIOTAPermissions.TestOwner := LGroup.ProjectKey;
+    TDAIPermissionDialog.QueueDecision(plSession, False);
+    Check(LManager.Authorize(pcCompile, 'compile', '', LOther), 'reopened group gets a fresh session');
+    LManager.ClearProjectSession(LGroup.ProjectKey);
+    Check(LManager.GetEffectiveLevel(pcCompile, LOther) = plAsk, 'ending the group session releases temporary decisions');
+  finally
+    TDAIOTAPermissions.TestOwner := '';
+  end;
+  Check(LManager.GetEffectiveLevel(pcProjectRead, LProject) = plAlways, 'standalone member has kept its own settings');
+end;
+
 procedure TestAccessSummary;
 var
   LGlobal: TDAIRequestContext;
@@ -372,6 +543,7 @@ begin
   try
     LRegistry.RootKey := HKEY_CURRENT_USER;
     LRegistry.DeleteKey(LRoot + '\Permissions');
+    LRegistry.DeleteKey(LRoot + '\PermissionsV2\Workspace');
     LRegistry.DeleteKey(LRoot + '\PermissionsV2');
     LRegistry.DeleteKey(LRoot);
   finally
@@ -391,7 +563,10 @@ begin
       TestPolicyPreservation;
       TestMalformedAndWriteFailure;
       TestModelAndScope;
+      TestRedirectedPolicy;
       TestAccessSummary;
+      TestWorkspace;
+      TestGroupManager;
       Writeln('OK: ', CheckCount, ' permission option checks');
     finally
       CleanupRegistry;

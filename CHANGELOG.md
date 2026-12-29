@@ -1,5 +1,20 @@
 # Änderungsprotokoll
 
+## 1.2.44
+
+- DAI prüft optionale Compilerparameter und Build-Ereignisse beim Ändern und erneut vor dem Kompilieren oder Debuggerstart. Direkte MSBuild- und DCC32-Aufrufe erfordern jeweils eine Einmalfreigabe in der IDE.
+
+- `Build+Register.cmd` startet das PowerShell-Menü für alle Builds, alle Builds mit BDS-Registrierung, die neueste installierte Delphi-Version oder die manuelle Profilauswahl.
+- DelphiCompileHelper übernimmt beim externen Build gesperrte BPLs und EXEs inklusive nummerierter Sicherungen und Wiederherstellung bei fehlender Ausgabe. DAI prüft anschließend beide Build-Ergebnisse. Laufende Bridge-Prozesse bleiben aktiv.
+- Die globale Option „Verzeichnisverknüpfungen folgen“ erlaubt bei Bedarf Junctions und symbolische Ordnerlinks für Dateien, Quellensuche und Index. Sie ist standardmäßig aus.
+
+- Bei einer abweichenden Bridge zeigt die Registrierung die erkannte und die benötigte Version an, sofern die EXE eine lesbare DAI-Kennung enthält.
+- Gespeicherte Projektgruppen haben gemeinsame Rechte. DAI merkt sich die erste Gruppe für einzeln geöffnete Projekte und fragt vor dem Ersetzen eigener Regeln nach.
+- Die Optionen erlauben zusätzliche globale und projektspezifische Verzeichnisse sowie bis zu zwei übergeordnete Ebenen. Externe Einzelzugriffe und Projektwechsel können einmalig in der IDE bestätigt werden.
+- Dateizugriffe und Verzeichnislisten prüfen Umleitungen auch ohne Inhaltsfilter.
+- Die Dateiwerkzeuge schützen DAI-Berechtigungen und bekannte KI-Client-Konfigurationen auch beim Öffnen, Aktivieren und Bearbeiten im Editor.
+- Neue Editor-Tabs über DAI sind auf Projektdateien und freigegebene Referenzen beschränkt. Schon geladene Quelldateien bleiben zugänglich.
+
 ## 1.2.43
 
 - `editor_tab_close` schließt einzelne Editor-Tabs. `file_close` kann jetzt auch Projekte und Projektgruppen entladen.

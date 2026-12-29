@@ -30,7 +30,7 @@
 
 **Script**
 * compile and register (Delphi 11 ➔ 13)
-* `Build+Register.cmd` runs `BuildHelper/Build.ps1`, which uses the bundled `DelphiCompileHelper.exe`.
+* `Build+Register.cmd` opens the PowerShell menu. **B** builds all installed Delphi 11–13 IDEs. **A** also registers them in BDS, **N** builds and registers only the newest, and **R** opens DelphiRegisterHelper for manual profile selection.
 
 **Manual**
 * open in Delphi and "install" the package

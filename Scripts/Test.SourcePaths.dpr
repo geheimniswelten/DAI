@@ -11,6 +11,7 @@ uses
   Winapi.Windows,
   ToolsAPI,
   h5u.DAI.Consts,
+  h5u.DAI.Localization,
   h5u.DAI.Settings;
 
 type
@@ -83,7 +84,7 @@ end;
 
 procedure TestPaths;
 const
-  CEnvironmentNames: array[0..4] of string = ('BDS', 'BDSCatalogRepository', 'BDSCatalogRepositoryAllUsers', 'USERPROFILE', 'PUBLIC');
+  CEnvironmentNames: array[0..5] of string = ('BDSPROJECTSDIR', 'BDS', 'BDSCatalogRepository', 'BDSCatalogRepositoryAllUsers', 'USERPROFILE', 'PUBLIC');
 var
   LBaseRegistryKey: string;
   LEnvironment: TDictionary<string, string>;
@@ -105,7 +106,7 @@ begin
   LProfileDirectory := TPath.Combine(LFixtureDirectory, 'Profile');
   LPublicDirectory := TPath.Combine(LFixtureDirectory, 'Public');
   LStudioDirectory := TPath.Combine(LProfileDirectory, 'Documents\Embarcadero\Studio\99.7');
-  LProjectsDirectory := TPath.Combine(LStudioDirectory, 'Projects');
+  LProjectsDirectory := TPath.Combine(LProfileDirectory, 'Documents\Embarcadero\Studio\Projects');
   LEnvironment := TDictionary<string, string>.Create;
   LSettings := nil;
   try
@@ -113,6 +114,7 @@ begin
       LEnvironment.Add(LName, GetEnvironmentVariable(LName));
     SetEnvironment('BDS', TPath.Combine(LFixtureDirectory, 'Environment Studio'));
     SetEnvironment('USERPROFILE', LProfileDirectory);
+    SetEnvironment('BDSPROJECTSDIR', '');
     SetEnvironment('PUBLIC', LPublicDirectory);
     SetEnvironment('BDSCatalogRepository', '');
     SetEnvironment('BDSCatalogRepositoryAllUsers', '');
@@ -164,7 +166,20 @@ begin
     Check(not TDirectory.Exists(LPublicDirectory), 'resolving reference aliases creates no public directory');
 
     TDirectory.CreateDirectory(LProjectsDirectory);
-    CheckPath(LSettings.LocalizedProjectsDirectoryHint, LProjectsDirectory, 'existing English project folder is detected on any UI language');
+    DAISetLanguageForTests(dlEnglish);
+    CheckPath(LSettings.LocalizedProjectsDirectoryHint, LProjectsDirectory, 'unversioned English project folder');
+    DAISetLanguageForTests(dlGerman);
+    CheckPath(LSettings.LocalizedProjectsDirectoryHint, TPath.Combine(ExtractFileDir(LProjectsDirectory), 'Projekte'), 'German IDE, English folder exists');
+    DAISetLanguageForTests(dlFrench);
+    CheckPath(LSettings.LocalizedProjectsDirectoryHint, TPath.Combine(ExtractFileDir(LProjectsDirectory), 'Projets'), 'French IDE');
+    DAISetLanguageForTests(dlJapanese);
+    CheckPath(LSettings.LocalizedProjectsDirectoryHint, TPath.Combine(ExtractFileDir(LProjectsDirectory), 'プロジェクト'), 'Japanese IDE');
+    SetEnvironment('BDSPROJECTSDIR', '%USERPROFILE%\Custom Projects');
+    CheckPath(LSettings.LocalizedProjectsDirectoryHint, TPath.Combine(LProfileDirectory, 'Custom Projects'), 'IDE override across languages');
+    SetEnvironment('BDSPROJECTSDIR', 'relative');
+    DAISetLanguageForTests(dlEnglish);
+    CheckPath(LSettings.LocalizedProjectsDirectoryHint, LProjectsDirectory, 'relative IDE override never resolves in process directory');
+    DAIResetLanguageForTests;
     TDirectory.Delete(LProjectsDirectory, False);
     Check(not TDirectory.Exists(LProjectsDirectory), 'empty test fixture cleaned without recursive deletion');
     BorlandIDEServices := nil;

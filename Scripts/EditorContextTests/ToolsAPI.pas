@@ -19,10 +19,13 @@ type
   IOTAEditor = interface
     ['{65A1D861-1A4A-4383-84F6-D95EE8380512}']
     function GetFileName: string;
+    function GetModified: Boolean;
+    property Modified: Boolean read GetModified;
     property FileName: string read GetFileName;
   end;
   IOTASourceEditor = interface(IOTAEditor)
     ['{65A1D861-1A4A-4383-84F6-D95EE8380513}']
+    procedure Show;
     function CreateReader: IOTAEditReader;
     function GetEditViewCount: Integer;
     function GetEditView(Index: Integer): IOTAEditView;
@@ -68,7 +71,11 @@ type
   IOTAModule = interface
     ['{65A1D861-1A4A-4383-84F6-D95EE8380517}']
     function GetCurrentEditor: IOTAEditor;
+    function GetModuleFileCount: Integer;
+    function GetModuleFileEditor(Index: Integer): IOTAEditor;
     property CurrentEditor: IOTAEditor read GetCurrentEditor;
+    property ModuleFileCount: Integer read GetModuleFileCount;
+    property ModuleFileEditors[Index: Integer]: IOTAEditor read GetModuleFileEditor;
   end;
   IOTAProject = interface(IOTAEditor)
     ['{65A1D861-1A4A-4383-84F6-D95EE8380520}']
@@ -88,6 +95,10 @@ type
     function CurrentModule: IOTAModule;
     function MainProjectGroup: IOTAProjectGroup;
     function GetActiveProject: IOTAProject;
+  end;
+  IOTAEditorViewServices = interface
+    ['{65A1D861-1A4A-4383-84F6-D95EE8380523}']
+    procedure CloseActiveEditorView;
   end;
   IOTAEditorServices = interface
     ['{65A1D861-1A4A-4383-84F6-D95EE8380519}']

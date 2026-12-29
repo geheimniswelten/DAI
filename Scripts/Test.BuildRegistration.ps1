@@ -157,9 +157,21 @@ function Invoke-BuildRegistrationFixtureCompiler {
     param([object[]] $Arguments)
     $state = $global:DAIBuildRegistrationFixture
     $global:LASTEXITCODE = 0
+    if ($Arguments[0] -eq '-IsInstalled') {
+        if ($Arguments.Count -ne 4 -or $Arguments[2] -ne '-Profile' -or $Arguments[3] -ne 'BDS' -or
+            $Arguments[1] -notmatch '^(11|12|13):(x86|x64)$') { throw 'Expected an explicit BDS IDE query.' }
+        $version = $Matches[1]
+        $arch = $Matches[2]
+        $state.Queries.Add($Arguments[1])
+        if ($state.Mode -eq 'probe-error' -and $version -eq '13') { $global:LASTEXITCODE = 1; return }
+        if (($state.Mode -eq 'newest-older' -and $version -eq '13') -or
+            $state.Mode -eq 'no-ides' -or $version -eq '12' -or ($version -eq '11' -and $arch -eq 'x64') -or
+            ($state.Mode -eq 'x64-only' -and $arch -eq 'x86')) { $global:LASTEXITCODE = 4 }
+        return
+    }
     if ($Arguments[0] -eq '-Register') {
         $registration = Read-FixtureRegistrationArguments $Arguments
-        if ($state.Commands.Count -lt $state.ExpectedBuildCommands) {
+        if (-not $state.Action -and $state.Commands.Count -lt $state.ExpectedBuildCommands) {
             throw 'The package must only register after all builds have finished.'
         }
         if ($state.Mode -eq 'registration-failure') { $global:LASTEXITCODE = 44; return }
@@ -167,48 +179,47 @@ function Invoke-BuildRegistrationFixtureCompiler {
         return
     }
 
-    if ($Arguments.Count -ne 9 -or $Arguments[0] -ne '-Build' -or
-        $Arguments[1] -ne $state.Version -or $Arguments[2] -ne '-NoSyncEnvFiles' -or
+    $version = $Arguments[1] -replace ':x64$', ''
+    if ($Arguments.Count -ne 11 -or $Arguments[0] -ne '-Build' -or
+        $Arguments[7] -ne '-Profile' -or $Arguments[8] -ne 'BDS' -or
+        ($state.Action -eq '' -and $version -ne $state.Version) -or $Arguments[2] -ne '-NoSyncEnvFiles' -or
         $Arguments[3] -ne '-P' -or $Arguments[4] -notin @('Win32','Win64') -or
         $Arguments[5] -ne '-C' -or $Arguments[6] -ne $state.Configuration -or
-        $Arguments[8] -ne '/verbosity:minimal') {
+        $Arguments[10] -ne '/verbosity:minimal') {
         throw 'Expected a full helper build with the selected Delphi version, platform and configuration and no DCC overrides.'
     }
+    if ($state.Mode -eq 'x64-only' -and $Arguments[1] -ne '13:x64') { throw 'Wrong IDE selector for x64-only.' }
     $platform = $Arguments[4]
-    $project = Split-Path -Leaf $Arguments[7]
-    [xml] $projectSettings = Get-Content -LiteralPath $Arguments[7] -Raw
+    $suffix = @{ '11'='280'; '12'='290'; '13'='370' }[$version]
+    $project = Split-Path -Leaf $Arguments[9]
+    [xml] $projectSettings = Get-Content -LiteralPath $Arguments[9] -Raw
     $outputProperty = if ($project -eq 'DAI.dproj') { 'DCC_BplOutput' } else { 'DCC_ExeOutput' }
     $relativeOutput = (Get-ProjectBuildProperty -Project $projectSettings -Name $outputProperty).
         Replace('$(Platform)', $platform).Replace('$(Config)', $state.Configuration)
-    $projectDirectory = Split-Path -Parent $Arguments[7]
+    $projectDirectory = Split-Path -Parent $Arguments[9]
     $output = [IO.Path]::GetFullPath((Join-Path $projectDirectory $relativeOutput))
-    $state.Commands.Add([pscustomobject]@{ Project=$project; Arguments=$Arguments })
+    $state.Commands.Add([pscustomobject]@{ Project=$project; Version=$version; Arguments=$Arguments })
+    if ($state.Mode -eq 'first-fails' -and $version -eq '11') { $global:LASTEXITCODE = 41; return }
+    if ($state.Mode -eq 'newest-fails' -and $version -eq '13') { $global:LASTEXITCODE = 41; return }
     if ($project -eq 'DAI.dproj') {
-        $state.PackageAttempts++
-        if ($state.Mode -eq 'syntax-failure-with-lock') {
-            Write-Output '[dcc32 Error] E2003 Undeclared identifier: Broken'
+        if ($state.Mode -eq 'package-locked') {
+            Write-Output "[dcc32 Fatal Error] F2039 Could not create output file '..\Build\_Win32\DAI$suffix.bpl'"
             $global:LASTEXITCODE = 41
             return
-        }
-        if ($state.Mode -in @('locked-output-retry', 'rename-blocked', 'retry-failure')) {
-            if ($state.PackageAttempts -eq 1) {
-                $packagePath = Join-Path $relativeOutput "DAI$($state.PackageSuffix).bpl"
-                Write-Output "[dcc32 Fatal Error] F2039 Could not create output file '$packagePath'"
-                $global:LASTEXITCODE = 41
-                return
-            }
-            if ($state.Mode -eq 'retry-failure') {
-                Write-Output '[dcc32 Error] E2003 Undeclared identifier: BrokenAfterRename'
-                $global:LASTEXITCODE = 43
-                return
-            }
         }
         if ($state.Mode -eq 'package-failure') { $global:LASTEXITCODE = 41; return }
         if ($state.Mode -eq 'stale-package') { return }
         $binaryPlatform = if ($state.Mode -eq 'wrong-package-architecture') { 'Win64' } else { $platform }
-        New-TestBinary -Path (Join-Path $output "DAI$($state.PackageSuffix).bpl") -Platform $binaryPlatform -Package
+        New-TestBinary -Path (Join-Path $output "DAI$suffix.bpl") -Platform $binaryPlatform -Package
     }
     elseif ($project -eq 'DAI.McpBridge.dproj') {
+        if ($state.Mode -eq 'bridge-locked') {
+            Write-Output "F2039 Ausgabedatei '..\Build\_Win32\DAI.McpBridge.exe' kann nicht erstellt werden"
+            $global:LASTEXITCODE = 41
+            return
+        }
+        if ($state.Mode -eq 'stale-bridge') { return }
+        if ($env:DAI_HELPER_BUILD -ne '1') { throw 'The IDE event must leave the helper in charge of the bridge.' }
         if ($state.Mode -eq 'bridge-failure' -or
             ($state.Mode -eq 'second-bridge-failure' -and $platform -eq 'Win64')) {
             $global:LASTEXITCODE = 42
@@ -225,7 +236,7 @@ function Test-BuildPipeline {
           [bool] $Register = $true, [bool] $ExpectFailure = $false,
           [string] $Configuration = 'Release',
           [int] $ExpectedRegistrations = 0, [int] $ExpectedCommands = 0,
-          [switch] $SkipMissing, [string] $BdsRoot = '')
+          [switch] $SkipMissing, [string] $BdsRoot = '', [string] $Action = '')
 
     $fixtureProject = Join-Path $script:FixtureRoot ('Pipeline with spaces-' + $Mode)
     $fixtureBuildHelper = Join-Path $fixtureProject 'BuildHelper'
@@ -234,6 +245,7 @@ function Test-BuildPipeline {
     [System.IO.Directory]::CreateDirectory($fixtureProjects) | Out-Null
     Copy-Item -LiteralPath (Join-Path $buildHelperDirectory 'Build.ps1') -Destination (Join-Path $fixtureBuildHelper 'Build.ps1')
     Copy-Item -LiteralPath (Join-Path $buildHelperDirectory 'Build.Output.ps1') -Destination (Join-Path $fixtureBuildHelper 'Build.Output.ps1')
+    New-TestBinary -Path (Join-Path $fixtureBuildHelper 'DelphiRegisterHelper.exe')
     $fixtureHelper = Join-Path $fixtureBuildHelper 'DelphiCompileHelper.exe'
     New-TestBinary -Path $fixtureHelper
     New-Item -Path Function: -Name $fixtureHelper -Value { Invoke-BuildRegistrationFixtureCompiler -Arguments $args } | Out-Null
@@ -244,6 +256,13 @@ function Test-BuildPipeline {
     $helperPath = (Join-Path $buildHelperDirectory 'Build.Registration.ps1').Replace("'", "''")
     $mockHelpers = @'
 . '__HELPER_PATH__'
+function Start-Process {
+    param([string] $FilePath, [string] $WorkingDirectory, [string[]] $ArgumentList)
+    if ((Split-Path -Leaf $FilePath) -ne 'DelphiRegisterHelper.exe' -or $ArgumentList[0] -ne '--') {
+        throw 'Expected an unrestricted DelphiRegisterHelper GUI.'
+    }
+    $global:DAIBuildRegistrationFixture.GUI = $ArgumentList
+}
 function Get-BdsRegistryValues {
     param([string] $BdsVersion)
     if ($global:DAIBuildRegistrationFixture.RegistryRows.ContainsKey($BdsVersion)) {
@@ -260,10 +279,11 @@ function Open-BdsUserRegistryKey {
                                   $mockHelpers.Replace('__HELPER_PATH__', $helperPath))
     $suffix = if ($Version -eq '11') { '280' } elseif ($Version -eq '12') { '290' } else { '370' }
     $global:DAIBuildRegistrationFixture = [pscustomobject] @{
-        Mode = $Mode; Configuration = $Configuration;
+        Mode = $Mode; Configuration = $Configuration; Action = $Action;
+        Queries = [System.Collections.Generic.List[string]]::new();
+        GUI = @();
         Version = $Version;
         ExpectedBuildCommands = $ExpectedCommands;
-        PackageSuffix = $suffix; PackageAttempts = 0;
         RegistryRows = $script:RegistryRows;
         Commands = [System.Collections.Generic.List[object]]::new();
         Registrations = [System.Collections.Generic.List[object]]::new()
@@ -271,49 +291,85 @@ function Open-BdsUserRegistryKey {
     if ($Mode -eq 'stale-package') {
         New-TestBinary -Path (Join-Path $fixtureProject "Build\_Win32\DAI$suffix.bpl") -Package
     }
-    $lockedPackagePath = Join-Path $fixtureProject "Build\_Win32\DAI$suffix.bpl"
-    $packageLock = $null
-    if ($Mode -in @('locked-output-retry', 'syntax-failure-with-lock', 'rename-blocked', 'retry-failure')) {
-        New-TestBinary -Path $lockedPackagePath -Package
-        $shareMode = if ($Mode -eq 'rename-blocked') { [System.IO.FileShare]::Read }
-            else { [System.IO.FileShare]::Read -bor [System.IO.FileShare]::Delete }
-        $packageLock = [System.IO.File]::Open($lockedPackagePath, [System.IO.FileMode]::Open,
-            [System.IO.FileAccess]::Read, $shareMode)
+    if ($Mode -eq 'stale-bridge') {
+        New-TestBinary -Path (Join-Path $fixtureProject 'Build\_Win32\DAI.McpBridge.exe')
+    }
+    $lockedOutput = $null
+    if ($Mode -in @('package-locked', 'bridge-locked')) {
+        $leaf = if ($Mode -eq 'package-locked') { "DAI$suffix.bpl" } else { 'DAI.McpBridge.exe' }
+        $lockedOutput = Join-Path $fixtureProject "Build\_Win32\$leaf"
+        New-TestBinary -Path $lockedOutput -Package:($Mode -eq 'package-locked')
+        $packageLock = [IO.File]::Open($lockedOutput, 'Open', 'Read', ([IO.FileShare]::Read -bor [IO.FileShare]::Delete))
+    }
+    else { $packageLock = $null }
+    if ($Mode -eq 'manual') {
+        New-TestBinary -Path (Join-Path $fixtureProject 'Build\_Win32\DAI280.bpl') -Package
+        New-TestBinary -Path (Join-Path $fixtureProject 'Build\_Win64\DAI370.bpl') -Platform Win64 -Package
+        New-TestBinary -Path (Join-Path $fixtureProject 'Build\_Win32\Other.bpl') -Package
     }
     $arguments = @{ DelphiVersion = $Version; Platform = $Platform; Configuration = $Configuration;
         Register = $Register; SkipMissing = $SkipMissing.IsPresent }
     if ($BdsRoot) { $arguments.BdsRoot = $BdsRoot }
+    if ($Action) {
+        $arguments = @{ Menu = $true; NoPause = $true }
+        if ($Action -ne 'legacy') { $arguments.Action = $Action }
+    }
+    $flag = $env:DAI_HELPER_BUILD
     $failed = $false
     try {
         try { & (Join-Path $fixtureBuildHelper 'Build.ps1') @arguments | Out-Null }
         catch { $failed = $true }
     }
     finally { if ($null -ne $packageLock) { $packageLock.Dispose() } }
+    Assert-Test ($flag -eq $env:DAI_HELPER_BUILD) "Pipeline '$Mode' restores its bridge build flag."
     Assert-Test ($failed -eq $ExpectFailure) "Pipeline '$Mode' has the expected success/failure status."
     Assert-Test ($global:DAIBuildRegistrationFixture.Commands.Count -eq $ExpectedCommands) "Pipeline '$Mode' invokes only the expected build commands."
     Assert-Test ($global:DAIBuildRegistrationFixture.Registrations.Count -eq $ExpectedRegistrations) "Pipeline '$Mode' performs only the expected registration writes."
     for ($commandIndex = 0; $commandIndex -lt $global:DAIBuildRegistrationFixture.Commands.Count; $commandIndex++) {
         $buildCommand = $global:DAIBuildRegistrationFixture.Commands[$commandIndex]
-        Assert-Test (($buildCommand.Arguments -join ' ') -notmatch '\btaskkill\b') "Pipeline '$Mode' delegates bridge stopping to its project event."
+        Assert-Test (($buildCommand.Arguments -join ' ') -notmatch '\btaskkill\b') "Pipeline '$Mode' never kills running bridge sessions."
         if ($buildCommand.Project -eq 'DAI.McpBridge.dproj') {
             Assert-Test ($commandIndex -gt 0 -and
                 $global:DAIBuildRegistrationFixture.Commands[$commandIndex - 1].Project -eq 'DAI.dproj') "Pipeline '$Mode' builds the package before starting the bridge build."
         }
     }
+    if ($lockedOutput) {
+        Assert-Test (Test-Path -LiteralPath $lockedOutput) 'The returned output stays under its registered name.'
+        Assert-Test (-not (Test-Path -LiteralPath "$lockedOutput.deleted")) 'A helper error never triggers a second rename.'
+    }
+    $fixture = $global:DAIBuildRegistrationFixture
+    if ($Action -eq 'R') {
+        Assert-Test ($fixture.Queries.Count -eq 0) 'Manual registration works independently of the BDS installations.'
+        if ($Mode -eq 'manual') {
+            Assert-Test ($fixture.GUI.Count -eq 3) 'GUI gets only the two existing DAI packages after the separator.'
+            Assert-Test ($fixture.GUI[1] -eq ('"{0}\Build\_Win32\DAI280.bpl"' -f $fixtureProject)) 'GUI quotes absolute Win32 paths with spaces.'
+            Assert-Test ($fixture.GUI[2] -eq ('"{0}\Build\_Win64\DAI370.bpl"' -f $fixtureProject)) 'GUI includes Win64.'
+        }
+    }
+    elseif ($Action) {
+        $sequence = @($fixture.Commands | ForEach-Object { $_.Version }) -join ','
+        if ($Mode -in 'all-build','all-register','legacy') {
+            Assert-Test ($sequence -eq '11,11,13,13,13,13') 'All selects installed versions in ascending order and skips 12.'
+        }
+        if ($Mode -eq 'newest') {
+            Assert-Test ($sequence -eq '13,13,13,13') 'Newest builds exactly one IDE release with both architectures.'
+            Assert-Test (($fixture.Queries -join ',') -eq '13:x86,13:x64') 'Newest stops after the first available IDE.'
+        }
+        if ($Mode -eq 'newest-older') {
+            Assert-Test ($sequence -eq '11,11') 'Newest falls back to the latest installed release when 13 and 12 are missing.'
+        }
+        if ($Mode -eq 'first-fails') {
+            Assert-Test ($sequence -eq '11,13,13,13,13') 'All continues with later versions after a compiler error.'
+        }
+    }
     foreach ($registration in $global:DAIBuildRegistrationFixture.Registrations) {
+        if ($Action) {
+            $Version = if ($registration.BdsVersion -eq '22.0') { '11' } else { '13' }
+            $suffix = if ($Version -eq '11') { '280' } else { '370' }
+        }
         Assert-Test ($registration.BdsVersion -eq (Get-BdsVersion $Version)) "Pipeline '$Mode' registers the correct IDE version."
         $expectedOutput = Join-Path $fixtureProject "Build\_$($registration.Platform)\DAI$suffix.bpl"
         Assert-Test ($registration.Path -eq $expectedOutput) "Pipeline '$Mode' registers the shared platform output."
-    }
-    if ($Mode -in @('locked-output-retry', 'retry-failure')) {
-        Assert-Test (Test-Path -LiteralPath "$lockedPackagePath.deleted") "Pipeline '$Mode' preserves the renamed old package."
-        Assert-Test ($global:DAIBuildRegistrationFixture.PackageAttempts -eq 2) "Pipeline '$Mode' retries the package build exactly once."
-        Assert-Test ((Test-Path -LiteralPath $lockedPackagePath) -eq ($Mode -eq 'locked-output-retry')) "Pipeline '$Mode' has only the expected replacement output."
-    }
-    if ($Mode -in @('syntax-failure-with-lock', 'rename-blocked')) {
-        Assert-Test (Test-Path -LiteralPath $lockedPackagePath) "Pipeline '$Mode' keeps the original package."
-        Assert-Test (-not (Test-Path -LiteralPath "$lockedPackagePath.deleted")) "Pipeline '$Mode' does not create a renamed backup."
-        Assert-Test ($global:DAIBuildRegistrationFixture.PackageAttempts -eq 1) "Pipeline '$Mode' does not retry the compiler."
     }
 }
 
@@ -493,6 +549,18 @@ try {
     Assert-Test ($known32[$previousShared32] -eq 'owned registration to preserve on failure') 'A failed helper call restores the previous owned path.'
     Assert-Test ($disabled32[$previousShared32] -eq 'owned disabled state to preserve on failure') 'A failed helper call restores the previous disabled state.'
 
+    Test-BuildPipeline -Mode all-build -Action B -ExpectedCommands 6
+    Test-BuildPipeline -Mode all-register -Action A -ExpectedCommands 6 -ExpectedRegistrations 3
+    Test-BuildPipeline -Mode legacy -Action legacy -ExpectedCommands 6 -ExpectedRegistrations 3
+    Test-BuildPipeline -Mode newest -Action N -ExpectedCommands 4 -ExpectedRegistrations 2
+    Test-BuildPipeline -Mode newest-older -Action N -ExpectedCommands 2 -ExpectedRegistrations 1
+    Test-BuildPipeline -Mode x64-only -Action N -ExpectedCommands 2 -ExpectedRegistrations 1
+    Test-BuildPipeline -Mode manual -Action R
+    Test-BuildPipeline -Mode empty-manual -Action R -ExpectFailure $true
+    Test-BuildPipeline -Mode no-ides -Action N -ExpectFailure $true
+    Test-BuildPipeline -Mode probe-error -Action N -ExpectFailure $true
+    Test-BuildPipeline -Mode first-fails -Action A -ExpectFailure $true -ExpectedCommands 5 -ExpectedRegistrations 2
+    Test-BuildPipeline -Mode newest-fails -Action N -ExpectFailure $true -ExpectedCommands 1
     Test-BuildPipeline -Mode success -ExpectedRegistrations 2 -ExpectedCommands 4
     Test-BuildPipeline -Mode debug-shared-output -Configuration Debug -ExpectedRegistrations 2 -ExpectedCommands 4
     Test-BuildPipeline -Mode no-registration -Register $false -ExpectedCommands 4
@@ -508,10 +576,9 @@ try {
     Test-BuildPipeline -Mode registration-failure -ExpectFailure $true -ExpectedCommands 4
     Test-BuildPipeline -Mode win32-only-ide -Version 11 -ExpectedRegistrations 1 -ExpectedCommands 2
     Test-BuildPipeline -Mode missing-x64-ide -Version 11 -Platform Both -ExpectFailure $true
-    Test-BuildPipeline -Mode locked-output-retry -Platform Win32 -ExpectedRegistrations 1 -ExpectedCommands 3
-    Test-BuildPipeline -Mode syntax-failure-with-lock -Platform Win32 -ExpectFailure $true -ExpectedCommands 1
-    Test-BuildPipeline -Mode rename-blocked -Platform Win32 -ExpectFailure $true -ExpectedCommands 1
-    Test-BuildPipeline -Mode retry-failure -Platform Win32 -ExpectFailure $true -ExpectedCommands 2
+    Test-BuildPipeline -Mode package-locked -Platform Win32 -ExpectFailure $true -ExpectedCommands 1
+    Test-BuildPipeline -Mode bridge-locked -Platform Win32 -ExpectFailure $true -ExpectedCommands 2
+    Test-BuildPipeline -Mode stale-bridge -Platform Win32 -ExpectFailure $true -ExpectedCommands 2
 
     [xml] $packageProject = Get-Content -LiteralPath (Join-Path $projectSourceDirectory 'DAI.dproj') -Raw
     [xml] $bridgeProject = Get-Content -LiteralPath (Join-Path $projectSourceDirectory 'DAI.McpBridge.dproj') -Raw
@@ -536,6 +603,12 @@ try {
     $bridgeEvent = $baseBridgeEvents[0].InnerText
     Assert-Test ($bridgeEvent.Contains('$(MSBuildProjectDirectory)\..\BuildHelper\Build.StopBridge.ps1') -and
         $bridgeEvent.Contains('$(DCC_ExeOutput)')) 'The IDE event runs the cleanup helper for the actual native compiler output.'
+
+    $cmd = Get-Content -LiteralPath (Join-Path $repositoryDirectory 'Build+Register.cmd') -Raw
+    Assert-Test ($cmd.Contains('"%~dp0BuildHelper\Build.ps1" -Menu %*') -and $cmd.Contains('exit /b %errorlevel%')) 'CMD forwards arguments and propagates the script exit code.'
+    Assert-Test ($cmd -notmatch '(?im)^\s*(for |choice|pause|goto |if )') 'The CMD launcher contains no decision logic.'
+    $eventText = Get-Content -LiteralPath (Join-Path $buildHelperDirectory 'Build.StopBridge.ps1') -Raw
+    Assert-Test ($eventText -notmatch 'taskkill|Stop-Process|\.Kill\(') 'Direct Delphi builds never terminate a client or broker.'
 
     # Parse the executable scripts with the same Windows PowerShell grammar used
     # by BUILD+REGISTER.cmd; helper tests above exercise their mutable behavior.

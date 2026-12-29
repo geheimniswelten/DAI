@@ -379,6 +379,24 @@ begin
   end;
 end;
 
+procedure TestSharedPolicy;
+var
+  LArgs: TJSONObject;
+begin
+  Reset;
+  TDAIPermissionManager.OpenGroupKey := 'C:\Isolated\Group.groupproj';
+  LArgs := Arguments(2, 'group');
+  try
+    DispatchSymbols(CNames[2], LArgs, GContext).Free;
+    Check(Length(TDAIPermissionManager.Instance.Requests) = 2, 'one read and one write request cover the saved group');
+    Check(TDAIPermissionManager.Instance.Requests[0].Context.ProjectKey = TDAIPermissionManager.OpenGroupKey, 'group read scope');
+    Check(TDAIPermissionManager.Instance.Requests[1].Context.ProjectKey = TDAIPermissionManager.OpenGroupKey, 'group write scope');
+    Check(TDAISymbolService.LastIdentity = 'captured-owner-and-membership-identity', 'the full group identity is still rechecked');
+  finally
+    LArgs.Free;
+  end;
+end;
+
 procedure Run;
 begin
   GContext.ThreadId := 'index-dispatch-thread';
@@ -415,6 +433,7 @@ begin
   end;
   TestReferenceJobDetails;
   TestArgumentsAndSnapshot;
+  TestSharedPolicy;
   ExpectInvalid(1, 'request_id', TJSONNumber.Create(42));
   ExpectInvalid(4, 'query', nil);
   ExpectInvalid(4, 'query', TJSONString.Create('  '));

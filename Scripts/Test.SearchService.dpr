@@ -136,6 +136,7 @@ var
   LRejected: Boolean;
   LTimeoutOptions: TDAISourceSearchOptions;
   LLoadedModule: TTestBuffer;
+  LAdditionalPlan: TDAISourceSearchPlan;
 begin
   CheckSearch('MARK_SCOPE_B', 'project', 'A', '', 1);
   CheckSearch('MARK_RECURSIVE_OWNER', 'project', 'A', '', 1);
@@ -212,6 +213,27 @@ begin
       LRejected := True;
   end;
   Check(LRejected, 'directory outside selected roots is rejected');
+  WriteFixture('Granted\Extra.pas', 'MARK_EXTRA_ROOT');
+  TDAIOTA.GrantedDirectory := Path('Granted');
+  CheckSearch('MARK_EXTRA_ROOT', 'project', 'A', Path('Granted'), 1);
+  CheckSearch('MARK_EXTRA_ROOT', 'project', 'A', '', 0);
+  LRejected := False;
+  try
+    TDAISourceSearchService.Prepare('references', '', Path('Granted'), Options.TimeoutMs);
+  except
+    on EArgumentException do LRejected := True;
+  end;
+  Check(LRejected, 'scoped grants do not convert into read-only references');
+  LAdditionalPlan := TDAISourceSearchService.Prepare('project', 'A', Path('Granted'), Options.TimeoutMs);
+  Check(Length(LAdditionalPlan.ProjectKeys) = 1, 'an additional root retains the project read check');
+  TDAIOTA.GrantedDirectory := '';
+  LRejected := False;
+  try
+    TDAISourceSearchService.SearchPrepared('MARK_EXTRA_ROOT', LAdditionalPlan, Options).Free;
+  except
+    on EInvalidOperation do LRejected := True;
+  end;
+  Check(LRejected, 'revoked directory approval is checked before reading');
   LRejected := False;
   try
     TDAISourceSearchService.SelectedProjects('invalid', '');

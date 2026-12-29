@@ -58,6 +58,7 @@ uses
   h5u.DAI.OTA.SourceBuffer,
   h5u.DAI.OTA.Stack,
   h5u.DAI.OTA.Threads,
+  h5u.DAI.Permissions.FileGuard,
   h5u.DAI.Permissions.Manager,
   h5u.DAI.ProjectTools,
   h5u.DAI.Settings,
@@ -669,10 +670,13 @@ begin
     LProjects := LSnapshot.GetValue<TJSONArray>('projects');
     LContext := AContext;
     if LProjects.Count = 0 then
-    begin
-      LContext.ProjectKey := '';
-      RequireCurrent;
-    end
+      LContext.ProjectKey := ''
+    else
+      LContext.ProjectKey := TDAIPermissionManager.OpenGroupKey;
+    // Keep the entire membership snapshot for validation, while asking
+    // only once per category when the group supplies a single policy.
+    if (LProjects.Count = 0) or (LContext.ProjectKey <> '') then
+      RequireCurrent
     else
       for LProject in LProjects do
       begin
@@ -698,7 +702,6 @@ var
   LIndexScope, LIndexIdentity: string;
   LIndexParameters: TJSONObject;
   LBuildFirst: Boolean;
-  LCompileResult: TJSONObject;
   LCursorResult: TJSONObject;
   LContext: TDAIRequestContext;
   LDebuggerContext: TDAIRequestContext;
@@ -883,14 +886,21 @@ begin
         LSearchWorkspace := True;
     if LSearchWorkspace then
     begin
-      if Length(LSearchPlan.ProjectKeys) = 0 then
-        RequirePermission(pcProjectRead, 'Projektgruppenverzeichnis durchsuchen', LSearchPlan.Directory, LContext);
-      for LSearchProjectKey in LSearchPlan.ProjectKeys do
+      LSearchProjectKey := TDAIPermissionManager.OpenGroupKey;
+      if LSearchProjectKey <> '' then
       begin
         LContext.ProjectKey := LSearchProjectKey;
-        if not TDAIOTA.IsAlwaysReadableReference(LSearchProjectKey) then
-          RequirePermission(pcProjectRead, 'Projektquelltexte durchsuchen', LContext.ProjectKey, LContext);
-      end;
+        RequirePermission(pcProjectRead, 'Projektquelltexte durchsuchen', LSearchProjectKey, LContext);
+      end
+      else if Length(LSearchPlan.ProjectKeys) = 0 then
+        RequirePermission(pcProjectRead, 'Projektgruppenverzeichnis durchsuchen', LSearchPlan.Directory, LContext)
+      else
+        for LSearchProjectKey in LSearchPlan.ProjectKeys do
+        begin
+          LContext.ProjectKey := LSearchProjectKey;
+          if not TDAIOTA.IsAlwaysReadableReference(LSearchProjectKey) then
+            RequirePermission(pcProjectRead, 'Projektquelltexte durchsuchen', LContext.ProjectKey, LContext);
+        end;
     end;
     Exit(TDAISourceSearchService.SearchPrepared(ArgumentString(AArguments, 'query'), LSearchPlan, LSearchOptions));
   end;
@@ -996,7 +1006,7 @@ begin
     LFileName := ArgumentString(AArguments, 'file');
     RequireFileReadPermission('Dateiinhalt lesen', LFileName, LContext);
     Exit(TDAIFileService.ReadFile(LFileName, ArgumentInteger(AArguments, 'maximum_characters', 0),
-      ArgumentBoolean(AArguments, 'interfaces_only', True)));
+      ArgumentBoolean(AArguments, 'interfaces_only', True), SameText(AName, 'file_read')));
   end;
 
   if SameText(AName, 'code_insight_status') then
@@ -1143,6 +1153,10 @@ begin
   if SameText(AName, 'file_write') then
   begin
     LFileName := ArgumentString(AArguments, 'file');
+    DAIRequireToolFileName(TDAISettings.Instance.ExpandPath(LFileName));
+    if ArgumentBoolean(AArguments, 'save', False) and
+      TDAIFileService.CreatesProjectFile(TDAISettings.Instance.ExpandPath(LFileName)) then
+      LContext.ProjectKey := '';
     RequirePermission(pcProjectWrite, 'Projektdatei bearbeiten', LFileName, LContext);
 
     Exit(
@@ -1159,6 +1173,7 @@ begin
   if SameText(AName, 'file_edit') then
   begin
     LFileName := RequiredArgumentString(AArguments, 'file');
+    DAIRequireToolFileName(TDAISettings.Instance.ExpandPath(LFileName));
     RequirePermission(pcProjectWrite, 'Projektdatei gezielt bearbeiten', LFileName, LContext);
     Exit(TDAIFileService.EditFile(LFileName, RequiredArgumentString(AArguments, 'expected_sha256'),
       AArguments.GetValue('edits'), StrictArgumentBoolean(AArguments, 'save', False), LUsedEditorBuffer));
@@ -1239,6 +1254,7 @@ begin
   if SameText(AName, 'file_open') or SameText(AName, 'file_activate') then
   begin
     LFileName := RequiredArgumentString(AArguments, 'file');
+    DAIRequireToolFileName(TDAISettings.Instance.ExpandPath(LFileName));
     LLine := 0;
     LColumn := 0;
     if Assigned(AArguments.GetValue('line')) then
@@ -1640,11 +1656,15 @@ begin
 
   if SameText(AName, 'project_group_compile') then
   begin
-    for LProjectObject in TDAIOTA.Projects do
-    begin
-      LContext.ProjectKey := TDAIOTA.ProjectFileName(LProjectObject);
-      RequirePermission(pcCompile, 'Projekt der Projektgruppe kompilieren', LContext.ProjectKey, LContext);
-    end;
+    LContext.ProjectKey := TDAIPermissionManager.OpenGroupKey;
+    if LContext.ProjectKey <> '' then
+      RequirePermission(pcCompile, 'Projektgruppe kompilieren', LContext.ProjectKey, LContext)
+    else
+      for LProjectObject in TDAIOTA.Projects do
+      begin
+        LContext.ProjectKey := TDAIOTA.ProjectFileName(LProjectObject);
+        RequirePermission(pcCompile, 'Projekt der Projektgruppe kompilieren', LContext.ProjectKey, LContext);
+      end;
     Exit(
       TDAIBuildService.CompileProjectGroup(
         ArgumentBoolean(AArguments, 'full_build', False),
@@ -1660,19 +1680,11 @@ begin
     LWithDebugger := ArgumentBoolean(AArguments, 'debugger', True);
     RequirePermission(pcExecute, 'Projekt starten', LProject, LContext);
     if LWithDebugger or LBuildFirst then
-      EnsureDebuggerIdle;
-    if LBuildFirst then
     begin
-      RequirePermission(pcCompile, 'Projekt vor dem Start kompilieren', LProject, LContext);
-      LCompileResult := TDAIBuildService.CompileProject(LProject, False, True);
-      try
-        if not LCompileResult.GetValue<Boolean>('succeeded') then
-          raise EInvalidOperation.Create('Das Projekt wurde nicht gestartet, weil die Kompilierung fehlgeschlagen ist.');
-      finally
-        LCompileResult.Free;
-      end;
+      EnsureDebuggerIdle;
+      RequirePermission(pcCompile, 'Projekt vor dem Start oder beim Debuggerstart kompilieren', LProject, LContext);
     end;
-    Exit(TDAIBuildService.RunProject(LProject, LWithDebugger));
+    Exit(TDAIBuildService.RunProject(LProject, LWithDebugger, LBuildFirst));
   end;
 
   if SameText(AName, 'project_stop') then

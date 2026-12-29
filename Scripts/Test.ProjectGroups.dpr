@@ -11,6 +11,11 @@ uses
   ToolsAPI,
   h5u.DAI.OTA.Helpers,
   h5u.DAI.OTA.Projects,
+  h5u.DAI.OTA.Permissions,
+  h5u.DAI.Permissions.Dialog,
+  h5u.DAI.Permissions.Store,
+  h5u.DAI.Permissions.Workspace,
+  h5u.DAI.Settings,
   h5u.DAI.Types;
 
 type
@@ -791,6 +796,82 @@ begin
   Check((Host.OpenCount = 0) and (Host.OpenFileCount = 0) and (LProject.SaveCount = 0), 'native display failure never falls back to project open or save');
 end;
 
+procedure GuardEditorAccess;
+var
+  LName, LPath, LExternal, LWorkspace: string;
+  LActivate, LLoaded, LDenied: Boolean;
+  LLine: Integer;
+  LModule: TTestModule;
+  LSource: TTestSourceEditor;
+  LResult: TJSONObject;
+
+  procedure PrepareWorkspace;
+  begin
+    Host.Reset;
+    AddProject(TTestProject.Create(TPath.Combine(LWorkspace, 'Existing.dpr')));
+    Host.AllowFileOpen := True;
+  end;
+
+begin
+  LWorkspace := TPath.Combine(FixtureRoot, 'Source');
+  TDirectory.CreateDirectory(LWorkspace);
+  LExternal := TPath.Combine(FixtureRoot, 'Target.pas');
+  for LName in ['Existing.dai.permissions.json', 'Other.DAI.PERMISSIONS.JSON', '.claude.json',
+    '.codex\config.toml', '.claude\settings.json', 'mcp.json', '..\Target.pas'] do
+  begin
+    LPath := TPath.GetFullPath(TPath.Combine(LWorkspace, LName));
+    if not SameText(LPath, LExternal) then
+    begin
+      ForceDirectories(ExtractFileDir(LPath));
+      TFile.WriteAllText(LPath, 'synthetic settings');
+    end;
+    for LLoaded := False to True do
+    begin
+      PrepareWorkspace;
+      LSource := nil;
+      LModule := nil;
+      if LLoaded then
+      begin
+        LModule := TTestModule.Create(LPath);
+        LSource := TTestSourceEditor.Create;
+        LSource.FileName := LPath;
+        LModule.Editors := [LSource as IOTAEditor];
+        TDAIOTA.TestModules := TDAIOTA.TestModules + [LModule as IOTAModule];
+      end;
+      for LActivate := False to True do
+        for LLine := 0 to 1 do
+        begin
+          LDenied := False;
+          try
+            if LActivate then
+              LResult := TDAIProjectService.ActivateFile(LPath, LLine)
+            else
+              LResult := TDAIProjectService.OpenFile(LPath, LLine);
+            LResult.Free;
+          except
+            on E: EDAIAccessDenied do LDenied := True;
+          end;
+          if LLoaded and SameText(LPath, LExternal) then
+            Check(not LDenied, 'a previously loaded external source remains available')
+          else
+          begin
+            Check(LDenied and (Host.OpenFileCount = 0), 'protected and external paths are denied before opening a file');
+            if LLoaded then
+              Check((LSource.ShowCount = 0) and (LModule.ShowCount = 0), 'an existing config tab is never shown or activated');
+          end;
+        end;
+    end;
+  end;
+  PrepareWorkspace;
+  TDAIOTA.TestReadOnlyFile := LExternal;
+  LResult := TDAIProjectService.ActivateFile(LExternal);
+  try
+    Check(JsonBoolean(LResult, 'opened') and (Host.OpenFileCount = 1), 'read-only references still open from outside the workspace');
+  finally
+    LResult.Free;
+  end;
+end;
+
 procedure NavigateSourcePositions;
 var
   LEditor, LOtherEditor: TTestSourceEditor;
@@ -863,6 +944,209 @@ begin
   Check(TFile.ReadAllText(LFileName) = LOriginalText, 'positioned navigation leaves the source file unchanged');
 end;
 
+procedure CheckGroupPolicies;
+var
+  LGroup, LOther, LProject, LPolicy, LBefore, LReference, LSecond: string;
+  LRule: TDAIWorkspaceRule;
+  LCount: Integer;
+
+  procedure SelectGroup(const AFileName: string);
+  begin
+    Host.Reset;
+    if AFileName <> '' then
+    begin
+      TDAIOTA.TestGroup := TTestGroup.Create(AFileName);
+      TDAIOTA.TestModules := [TDAIOTA.TestGroup as IOTAModule];
+    end;
+    AddProject(TTestProject.Create(LProject));
+    TDAIOTAPermissions.ObserveGroup;
+  end;
+
+begin
+  LGroup := TPath.Combine(FixtureRoot, 'Example.groupproj');
+  LOther := TPath.Combine(FixtureRoot, 'Alternate.groupproj');
+  LProject := TPath.Combine(FixtureRoot, 'Example.dproj');
+  LSecond := TPath.Combine(FixtureRoot, 'Second.dproj');
+  LPolicy := TDAIPermissionStore.ProjectSettingsFileName(LProject);
+  Check(not SameText(LPolicy, TDAIPermissionStore.ProjectSettingsFileName(LGroup)), 'group and project with the same basename use separate policies');
+  TFile.WriteAllText(LProject, 'test');
+  TFile.WriteAllText(LSecond, 'test');
+  TFile.WriteAllText(LGroup, LProject);
+  TFile.WriteAllText(LOther, LProject);
+  TDAIPermissionDialog.GroupRequests := 0;
+  TDAIPermissionStore.SetLevel(pcCompile, LGroup, plNever);
+  TDAIPermissionStore.SetLevel(pcCompile, LOther, plAlways);
+  SelectGroup(LGroup);
+  Check(SameText(TDAIOTAPermissions.CurrentOwner, LGroup), 'saved group owns the active permissions');
+  Check(not TFile.Exists(LPolicy), 'observing a group does not scatter extra policy files');
+  Check(SameText(TDAIWorkspace.FirstGroup(ChangeFileExt(LProject, '.dpr')), LGroup), 'DPR and DPROJ use the same local group reference');
+  Check(SameText(TDAIWorkspace.FirstGroup(LProject), LGroup), 'first saved group recorded for a member without a policy');
+  AddProject(TTestProject.Create(LSecond));
+  TDAIOTAPermissions.ObserveGroup;
+  Check(SameText(TDAIOTAPermissions.CurrentOwner, LGroup), 'changing the active project leaves the group scope intact');
+  Check(TDAIWorkspace.FirstGroup(LSecond) = '', 'a temporary member is not linked permanently');
+  SelectGroup(LOther);
+  Check(SameText(TDAIOTAPermissions.CurrentOwner, LOther), 'an open second group temporarily wins');
+  Check(SameText(TDAIWorkspace.FirstGroup(LProject), LGroup), 'the second group did not replace the first');
+  SelectGroup('');
+  Check(SameText(TDAIOTAPermissions.CurrentOwner, LGroup), 'a standalone member follows its first group');
+  Check(TDAIPermissionStore.GetLevel(pcCompile, TDAIOTAPermissions.CurrentOwner) = plNever, 'the first group supplied its own actual permissions');
+  SelectGroup('ProjectGroup1.groupproj');
+  Check(SameText(TDAIOTAPermissions.CurrentOwner, LGroup), 'the implicit IDE group does not supersede a remembered membership');
+  Check(TDAIPermissionDialog.GroupRequests = 0, 'there was no conflict during a normal group switch');
+  TDAIPermissionStore.SetLevel(pcCompile, LProject, plAlways);
+  SelectGroup('');
+  Check(SameText(TDAIOTAPermissions.CurrentOwner, LProject), 'standalone project with an own policy takes precedence');
+  LBefore := TFile.ReadAllText(LPolicy);
+  SelectGroup(LGroup);
+  Check(SameText(TDAIOTAPermissions.CurrentOwner, LGroup), 'an open group wins even over an own policy');
+  Check(TDAIPermissionDialog.GroupRequests = 0, 'own policy alone does not prompt on opening a group');
+  TDAIPermissionDialog.NextGroupDecision := gdKeep;
+  TDAIOTAPermissions.ReviewChanges(LGroup);
+  Check((TDAIPermissionDialog.GroupRequests = 1) and (TFile.ReadAllText(LPolicy) = LBefore), 'keep leaves all settings unchanged');
+  TDAIPermissionDialog.NextGroupDecision := gdIgnore;
+  TDAIOTAPermissions.ReviewChanges(LGroup);
+  Check(TDAIPermissionDialog.GroupRequests = 2, 'keeping prompted again on the next change');
+  Check(TDAIPermissionStore.IgnoresGroup(LProject, LGroup) and not TDAIPermissionStore.IgnoresGroup(LProject, LOther),
+    'ignore is persisted per project and group');
+  TDAIOTAPermissions.ReviewChanges(LGroup);
+  Check((TDAIPermissionDialog.GroupRequests = 2) and (TDAIPermissionStore.GetLevel(pcCompile, LProject) = plAlways),
+    'ignore leaves own permissions intact and suppresses repeated checks');
+  LRule := TDAIWorkspace.Load(LProject);
+  LRule.Directories := '..\Shared';
+  TDAIWorkspace.Save(LProject, LRule);
+  SelectGroup(LOther);
+  TDAIPermissionDialog.NextGroupDecision := gdFollow;
+  TDAIOTAPermissions.ReviewChanges(LOther);
+  Check(TDAIPermissionDialog.GroupRequests = 3, 'a different group still requires a decision for an own policy');
+  Check(not TDAIPermissionStore.OwnPolicy(LProject, LReference) and SameText(LReference, LOther),
+    'following replaces the old settings with a group reference');
+  Check(not TDAIWorkspace.HasOverride(LProject), 'following removes old project-specific path grants');
+  SelectGroup('');
+  Check(SameText(TDAIOTAPermissions.CurrentOwner, LOther), 'confirmed group now supplies standalone rights');
+  TFile.WriteAllText(LOther, 'unknown');
+  Check(SameText(TDAIOTAPermissions.CurrentOwner, LProject), 'unverifiable membership cannot supply group permissions');
+  TFile.WriteAllText(LOther, LProject);
+  Check(SameText(TDAIOTAPermissions.CurrentOwner, LOther), 'a recovered group can supply rights again');
+
+  // Use a project with no local sidecar for the stale-link choices.
+  LProject := LSecond;
+  TFile.WriteAllText(LGroup, LSecond);
+  TFile.WriteAllText(LOther, LSecond);
+  SelectGroup(LGroup);
+  SelectGroup('');
+  TFile.Delete(LGroup);
+  Check(SameText(TDAIOTAPermissions.CurrentOwner, LProject), 'a missing group never grants its rights');
+  LCount := TDAIPermissionDialog.GroupRequests;
+  TDAIPermissionDialog.NextGroupDecision := gdKeep;
+  SelectGroup(LOther);
+  TDAIOTAPermissions.ObserveGroup;
+  Check((TDAIPermissionDialog.GroupRequests = LCount + 1) and SameText(TDAIPermissionDialog.LastPrevious, LGroup),
+    'missing first group is confirmed once, including its previous path');
+  Check(SameText(TDAIWorkspace.FirstGroup(LProject), LGroup), 'missing first group was not silently replaced');
+  TDAIPermissionDialog.NextGroupDecision := gdIgnore;
+  TDAIOTAPermissions.ReviewChanges(LOther);
+  TDAIOTAPermissions.ReviewChanges(LOther);
+  Check(TDAIPermissionDialog.GroupRequests = LCount + 2, 'ignore also works when the linked group disappeared');
+  TFile.WriteAllText(LGroup, LSecond);
+  SelectGroup('');
+  Check(SameText(TDAIOTAPermissions.CurrentOwner, LGroup), 'ignoring a conflict preserves the original reference if it becomes available again');
+  TFile.WriteAllText(LGroup, 'unknown');
+  LOther := TPath.Combine(FixtureRoot, 'Third.groupproj');
+  TFile.WriteAllText(LOther, LSecond);
+  SelectGroup(LOther);
+  Check(TDAIPermissionDialog.GroupRequests = LCount + 2, 'an unreadable or offline group is not assumed to be deleted');
+  SelectGroup('');
+  TFile.WriteAllText(LGroup, 'no members');
+  TDAIPermissionDialog.NextGroupDecision := gdFollow;
+  SelectGroup(LOther);
+  Check(SameText(TDAIWorkspace.FirstGroup(LProject), LOther), 'a confirmed replacement updates the obsolete first group');
+  SelectGroup('');
+  Check(SameText(TDAIOTAPermissions.CurrentOwner, LOther), 'new linked group also applies when opening individually');
+end;
+
+procedure CheckDirectoryConsent;
+var
+  LProject, LGroup, LDirectory, LMember: string;
+  LRule: TDAIWorkspaceRule;
+  LBlocked: Boolean;
+  LCount: Integer;
+begin
+  ExistingWorkspace;
+  LProject := TPath.Combine(FixtureRoot, 'Target.dproj');
+  LDirectory := TPath.Combine(FixtureRoot, 'Unapproved');
+  LGroup := TPath.Combine(FixtureRoot, 'Allowed\Test.groupproj');
+  TDirectory.CreateDirectory(ExtractFileDir(LGroup));
+  LMember := TPath.Combine(FixtureRoot, 'Outside\Subproject.dproj');
+  TFile.WriteAllText(LGroup, LMember);
+  LRule := Default(TDAIWorkspaceRule);
+  LRule.Directories := ExtractFileDir(LGroup);
+  TDAIWorkspace.Save('', LRule);
+  TDAIPermissionDialog.ExternalRequests := 0;
+  TDAIPermissionDialog.AllowOnce := False;
+  LBlocked := False;
+  try
+    TDAIProjectService.OpenProject(LProject, True).Free;
+  except
+    on EDAIAccessDenied do LBlocked := True;
+  end;
+  Check(LBlocked and (Host.CloseCount = 0) and (Host.OpenCount = 0), 'declining an external open preserves the whole workspace');
+  Check((TDAIPermissionDialog.LastAction = eaOpenProject) and SameText(TDAIPermissionDialog.LastFile, LProject), 'one-time decision uses the actual target');
+  TDAIPermissionDialog.AllowOnce := True;
+  TDAIProjectService.OpenProject(LProject).Free;
+  Check((Host.OpenCount = 1) and not TDAIWorkspace.Contains('', LProject), 'a single approved project open did not change global roots');
+  ExistingWorkspace;
+  LBlocked := False;
+  try
+    TDAIProjectService.CreateProject('Outside', LDirectory, 'console', True, True).Free;
+  except
+    on EDAIAccessDenied do LBlocked := True;
+  end;
+  Check(LBlocked and (TDAIPermissionDialog.LastAction = eaNewProject) and (Host.CloseCount = 0) and (Host.CreateCount = 0) and
+    not TDirectory.Exists(LDirectory), 'declining project creation precedes every modification and workspace close');
+  TDAIPermissionDialog.AllowOnce := True;
+  TDAIProjectService.CreateProject('Outside', LDirectory, 'console', False).Free;
+  Check((Host.CreateCount = 1) and not TDirectory.Exists(LDirectory), 'explicit consent covers the unsaved creator once');
+  ExistingWorkspace;
+  LBlocked := False;
+  try
+    TDAIProjectService.OpenProject(LGroup, True).Free;
+  except
+    on EDAIAccessDenied do LBlocked := True;
+  end;
+  Check(LBlocked and (TDAIPermissionDialog.LastAction = eaOpenGroup) and TDAIPermissionDialog.LastDetails.Contains(LMember) and
+    (Host.CloseCount = 0) and (Host.OpenCount = 0), 'a group in an allowed location cannot silently add an external project');
+  TDAIPermissionDialog.ChangeFileDuringPrompt := True;
+  TDAIPermissionDialog.AllowOnce := True;
+  LBlocked := False;
+  try
+    TDAIProjectService.OpenProject(LGroup, True).Free;
+  except
+    on EDAIAccessDenied do LBlocked := True;
+  end;
+  Check(LBlocked and (Host.CloseCount = 0) and (Host.OpenCount = 0), 'a changed group cannot reuse consent obtained for its original project list');
+  LCount := TDAIPermissionDialog.ExternalRequests;
+  TDAIOTA.TestReadOnlyFile := LProject;
+  LBlocked := False;
+  try
+    TDAIProjectService.OpenProject(LProject, True).Free;
+  except
+    on EDAIAccessDenied do LBlocked := True;
+  end;
+  Check(LBlocked and (LCount = TDAIPermissionDialog.ExternalRequests), 'read-only roots cannot be overridden by one-time consent');
+  TDAIOTA.TestReadOnlyFile := '';
+  TDAIPermissionDialog.AllowOnce := True;
+  ExistingWorkspace(False);
+  TDAIOTA.TestActiveProject := TTestProject.Create(TPath.Combine(ExtractFileDir(LGroup), 'Narrow.dproj'));
+  LMember := ChangeFileExt(LMember, '.pas');
+  TDAIOTAPermissions.RequireUnitLocation(TDAIOTA.ActiveProjectFileName, LMember, True);
+  Check((TDAIPermissionDialog.LastAction = eaForm) and TDAIPermissionDialog.LastDetails.Contains(ChangeFileExt(LMember, '.dfm')),
+    'form consent includes both Pascal and form file');
+  LRule.IncludeDefault := True;
+  LRule.Directories := '';
+  TDAIWorkspace.Save('', LRule);
+end;
+
 procedure CreateFixtures;
 var
   LGuid: TGUID;
@@ -871,6 +1155,7 @@ begin
   CreateGUID(LGuid);
   FixtureRoot := TPath.Combine(TPath.GetTempPath, 'DAI-ProjectGroupTests-' + GUIDToString(LGuid));
   TDirectory.CreateDirectory(FixtureRoot);
+  TDAISettings.Instance.LocalizedProjectsDirectoryHint := FixtureRoot;
   for LFile in ['Existing.dpr', 'Existing.groupproj', 'Target.dpr', 'Target.dpk', 'Target.dproj',
     'Target.groupproj', 'Target.bdsgroup', 'Target.bpg', 'Target.txt', 'Target.pas'] do
     TFile.WriteAllText(TPath.Combine(FixtureRoot, LFile), 'isolated fixture');
@@ -890,7 +1175,10 @@ begin
       ImplicitGroupProjects;
       OpenLoadedProjectSources;
       Check(Host.OpenFileCount = 0, 'project suite never uses OpenFile');
+      GuardEditorAccess;
       NavigateSourcePositions;
+      CheckGroupPolicies;
+      CheckDirectoryConsent;
       Writeln('OK: ', CheckCount, ' isolated native project-group checks (', SizeOf(Pointer) * 8, '-bit)');
     finally
       Host.Reset;

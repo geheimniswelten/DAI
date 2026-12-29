@@ -25,6 +25,7 @@ uses
   System.SysUtils,
   ToolsAPI,
   h5u.DAI.OTA.Helpers,
+  h5u.DAI.Permissions.Build,
   h5u.DAI.Types;
 
 const
@@ -707,6 +708,7 @@ begin
       LConfiguration := ResolveConfiguration(LProject, AConfiguration, APlatform, True);
       LPrevious := OptionJson(LConfiguration, AName);
       try
+        TDAIBuildApproval.CheckOption(LProject, LConfiguration, AName, AValue, LMergeMode, False);
         LMerged := LConfiguration.GetMerged(AName);
         if LMergeMode = 'merge' then
           LMerged := True
@@ -755,6 +757,7 @@ begin
         LRemoved := LConfiguration.PropertyExists(AName);
         if LRemoved then
         begin
+          TDAIBuildApproval.CheckOption(LProject, LConfiguration, AName, '', '', True);
           LConfiguration.Remove(AName);
           if LConfiguration.PropertyExists(AName) then
             raise EInvalidOperation.Create('Die ToolsAPI hat die eigene Option nicht entfernt.');

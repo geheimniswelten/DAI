@@ -88,7 +88,7 @@ end;
 
 procedure ReparseFixture(const ALink, ATarget: string);
 var
-  LDenied, LUsedEditor: Boolean;
+  LDenied, LUsedEditor, LActivate: Boolean;
   LExistingFile, LNewFile: string;
   LResult: TJSONObject;
 begin
@@ -117,6 +117,21 @@ begin
   end;
   Check(LDenied, 'file_write rejects the alias before reading buffers or checking workspace membership');
   Check(not LUsedEditor, 'rejected alias never reaches an editor buffer');
+  TDAISettings.Instance.CustomReadDirectories.Add(ALink);
+  for LActivate := False to True do
+  begin
+    LDenied := False;
+    try
+      if LActivate then
+        LResult := TDAIProjectService.ActivateFile(LExistingFile, 1)
+      else
+        LResult := TDAIProjectService.OpenFile(LExistingFile);
+      LResult.Free;
+    except
+      on E: EDAIAccessDenied do LDenied := E.Message.Contains('Reparse');
+    end;
+    Check(LDenied, 'opening a file through a junction is denied even within an allowed reference root');
+  end;
   Check(TFile.ReadAllText(TPath.Combine(ATarget, 'Existing.pas')) = 'fixture original', 'reference fixture content is unchanged');
   Check(not TDirectory.Exists(TPath.Combine(ATarget, 'Missing')), 'missing parent directories remain uncreated');
   TDAIOTA.RequireNoReparseWritePath(TPath.Combine(ATarget, 'Missing\Direct.pas'));
@@ -131,6 +146,8 @@ begin
     LFixtureRoot := TPath.Combine(TPath.GetDirectoryName(ParamStr(0)), 'virtual-bds-not-created');
     Check(not TDirectory.Exists(LFixtureRoot), 'fixture BDS directory is virtual');
     if not SetEnvironmentVariable('BDS', PChar(LFixtureRoot)) then
+      RaiseLastOSError;
+    if not SetEnvironmentVariable('BDSPROJECTSDIR', PChar(TPath.GetDirectoryName(ParamStr(0)))) then
       RaiseLastOSError;
     LCustomRoot := TPath.Combine(TPath.GetDirectoryName(ParamStr(0)), 'virtual-custom-readonly');
     TDAISettings.Instance.CustomReadDirectories.Add(LCustomRoot);

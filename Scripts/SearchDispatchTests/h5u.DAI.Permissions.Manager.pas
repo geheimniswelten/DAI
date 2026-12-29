@@ -21,6 +21,7 @@ type
     EditAllowed: Boolean;
     DeniedProjectKey: string;
     Requests: TArray<TPermissionRequest>;
+    class var OpenGroupKey: string;
     class function Instance: TDAIPermissionManager; static;
     procedure Reset(const AReadAllowed, AEditAllowed: Boolean);
     function Authorize(const ACategory: TDAIPermissionCategory; const AOperation, AResource: string;
@@ -42,6 +43,7 @@ end;
 
 procedure TDAIPermissionManager.Reset(const AReadAllowed, AEditAllowed: Boolean);
 begin
+  OpenGroupKey := '';
   ReadAllowed := AReadAllowed;
   EditAllowed := AEditAllowed;
   DeniedProjectKey := '';

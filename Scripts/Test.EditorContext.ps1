@@ -12,6 +12,8 @@ if ([string]::IsNullOrWhiteSpace($BdsRoot)) {
 $projectRoot = Split-Path -Parent $PSScriptRoot
 $sourceDirectory = Join-Path $projectRoot 'Source'
 $stubDirectory = Join-Path $PSScriptRoot 'EditorContextTests'
+# Share the path-only settings double. Do not query real IDE settings when testing tab guards.
+$settingsDirectory = Join-Path $PSScriptRoot 'DirectorySearchTests'
 $platforms = if ($Platform -eq 'Both') { @('Win32', 'Win64') } else { @($Platform) }
 foreach ($currentPlatform in $platforms) {
     $outputDirectory = Join-Path $projectRoot "Build\Tests-EditorContext-$currentPlatform"
@@ -25,7 +27,7 @@ foreach ($currentPlatform in $platforms) {
         '-B', '-Q', '-$B+', '-$Q+', '-$R+'
         "-E$outputDirectory"
         "-N0$dcuDirectory"
-        "-U$stubDirectory;$sourceDirectory;$libraryDirectory"
+        "-U$stubDirectory;$settingsDirectory;$sourceDirectory;$libraryDirectory"
     )
     foreach ($testName in @('Test.EditorContext', 'Test.EditorContextBlocks')) {
         & $compiler @compilerArguments (Join-Path $PSScriptRoot "$testName.dpr")

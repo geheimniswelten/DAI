@@ -461,6 +461,95 @@ begin
   Check(LDenied and (TDAIOTA.WriteCount = 0) and (TDAIOTA.SaveCount = 0), 'read-only reference denies writes even when also a workspace file');
 end;
 
+procedure CheckExternalConsent;
+const
+  COriginal = 'before';
+var
+  LDirectory, LFile, LHash: string;
+  LJson: TJSONValue;
+  LResult: TJSONObject;
+  LUsedEditor, LDenied: Boolean;
+  LCount: Integer;
+begin
+  LDirectory := TPath.Combine(TPath.GetTempPath, 'DAI-Consent-' + TGUID.NewGuid.ToString);
+  TDirectory.CreateDirectory(LDirectory);
+  LFile := TPath.Combine(LDirectory, 'Example.txt');
+  try
+    TFile.WriteAllText(LFile, COriginal, TEncoding.UTF8);
+    TDAIOTA.Reset('');
+    TDAIOTA.OpenEditor := False;
+    TDAIOTA.WorkspaceAllowed := False;
+    TDAIOTA.ExternalRequests := 0;
+    TDAIOTA.ExternalApproval := LFile;
+    LResult := TDAIFileService.ReadFile(LFile, 0, False, True);
+    try
+      LHash := LResult.GetValue<string>('sha256');
+      Check((LResult.GetValue<string>('content') = COriginal) and (TDAIOTA.ExternalRequests = 1) and not TDAIOTA.LastExternalWrite,
+        'direct external read once after explicit consent');
+    finally
+      LResult.Free;
+    end;
+    LDenied := False;
+    try
+      TDAIFileService.ReadFile(LFile, 0, False, True).Free;
+    except
+      on EDAIAccessDenied do LDenied := True;
+    end;
+    Check(LDenied and (TDAIOTA.ExternalRequests = 2), 'a second request never reuses prior approval');
+    LDenied := False;
+    try
+      TDAIFileService.ReadFile(LFile, 0, False).Free;
+    except
+      on EDAIAccessDenied do LDenied := True;
+    end;
+    Check(LDenied and (TDAIOTA.ExternalRequests = 2), 'internal reads cannot request a one-time exception');
+    TDAIOTA.ExternalApproval := LFile;
+    LJson := TJSONObject.ParseJSONValue('[{"old_text":"before","new_text":"after"}]');
+    try
+      TDAIFileService.EditFile(LFile, LHash, LJson, True, LUsedEditor).Free;
+    finally
+      LJson.Free;
+    end;
+    Check((TDAIOTA.ExternalRequests = 3) and TDAIOTA.LastExternalWrite and (TFile.ReadAllText(LFile) = 'after'),
+      'one edit uses a single decision for its exact snapshot and disk write');
+    LDenied := False;
+    try
+      TDAIFileService.WriteFile(LFile, 'new value', '', True, LUsedEditor).Free;
+    except
+      on EDAIAccessDenied do LDenied := True;
+    end;
+    Check(LDenied and (TFile.ReadAllText(LFile) = 'after'), 'a fresh write can be refused');
+    TDAIOTA.ExternalApproval := LFile;
+    TDAIFileService.WriteFile(LFile, 'latest', THashSHA2.GetHashString('after'), True, LUsedEditor).Free;
+    Check(not LUsedEditor and (TFile.ReadAllText(LFile) = 'latest'), 'an individual disk write requires its own confirmation');
+    LCount := TDAIOTA.ExternalRequests;
+    TDAIOTA.ExternalApproval := TPath.Combine(LDirectory, 'Test.dai.permissions.json');
+    LDenied := False;
+    try
+      TDAIFileService.WriteFile(TDAIOTA.ExternalApproval, '{}', '', True, LUsedEditor).Free;
+    except
+      on EDAIAccessDenied do LDenied := True;
+    end;
+    Check(LDenied and not TFile.Exists(TDAIOTA.ExternalApproval) and (TDAIOTA.ExternalRequests = LCount),
+      'a protected file is never offered as a one-time write');
+    TDAIOTA.ReadOnlyReference := True;
+    TDAIOTA.ExternalApproval := LFile;
+    LDenied := False;
+    try
+      TDAIFileService.WriteFile(LFile, 'denied', '', True, LUsedEditor).Free;
+    except
+      on EDAIAccessDenied do LDenied := True;
+    end;
+    Check(LDenied and (TDAIOTA.ExternalRequests = LCount) and (TFile.ReadAllText(LFile) = 'latest'),
+      'a read-only root cannot be overridden by one-time consent');
+  finally
+    TDAIOTA.ExternalApproval := '';
+    TDAIOTA.Reset('');
+    TFile.Delete(LFile);
+    TDirectory.Delete(LDirectory);
+  end;
+end;
+
 procedure CheckPermissionPolicyWriteGuards;
 const
   COriginal = '{"version":2,"permissions":{"compile":"never","execute":"never"}}';
@@ -559,6 +648,82 @@ begin
     end;
   finally
     TDirectory.Delete(LDirectory);
+  end;
+end;
+
+procedure CheckProtectedConfigs;
+var
+  LDirectory, LPath, LName, LPolicy, LLink: string;
+  LEdits: TJSONArray;
+
+  procedure ExpectDenied(const AFile: string);
+  var
+    LOpen, LSave, LEdit, LDenied, LUsedEditor: Boolean;
+    LResult: TJSONObject;
+  begin
+    for LOpen := False to True do
+      for LSave := False to True do
+        for LEdit := False to True do
+        begin
+          TDAIOTA.Reset('old');
+          TDAIOTA.OpenEditor := LOpen;
+          LUsedEditor := True;
+          LDenied := False;
+          try
+            if LEdit then
+              LResult := TDAIFileService.EditFile(AFile, THashSHA2.GetHashString('old'), LEdits, LSave, LUsedEditor)
+            else
+              LResult := TDAIFileService.WriteFile(AFile, 'new', '', LSave, LUsedEditor);
+            LResult.Free;
+          except
+            on E: EDAIAccessDenied do LDenied := True;
+          end;
+          Check(LDenied and not LUsedEditor, 'protected config refused before edit or write: ' + AFile);
+          Check((TDAIOTA.ReadCount = 0) and (TDAIOTA.FindCount = 0) and (TDAIOTA.WriteCount = 0) and (TDAIOTA.SaveCount = 0),
+            'no config snapshot or editor interaction');
+          Check(TDAIOTA.Buffer = 'old', 'config buffer unchanged');
+        end;
+  end;
+
+begin
+  LDirectory := TPath.Combine(TPath.GetTempPath, 'DAI-Guard-' + TGUID.NewGuid.ToString);
+  TDirectory.CreateDirectory(LDirectory);
+  LEdits := TJSONObject.ParseJSONValue('[{"old_text":"old","new_text":"new"}]') as TJSONArray;
+  try
+    for LName in ['Project.dai.permissions.json', 'Other.DAI.Permissions.JSON', '.claude.json', '.mcp.json', 'mcp.json',
+      'Agent\.Codex\config.toml', '.claude\settings.json', '.claude\settings.local.json', '.gemini\settings.json',
+      'Claude\claude_desktop_config.json', 'hermes\config.yaml', '.hermes\config.yaml', '.lmstudio\mcp.json',
+      'openclaw.json', 'Custom.cfg.dai_bds_37-registration.json', '.agents\skills\dai-delphi-ide\SKILL.md'] do
+    begin
+      LPath := TPath.Combine(LDirectory, LName);
+      ExpectDenied(LPath);
+      Check(not TFile.Exists(LPath), 'denial never creates missing client config');
+      ForceDirectories(ExtractFileDir(LPath));
+      TFile.WriteAllText(LPath, 'old', TEncoding.UTF8);
+      ExpectDenied(LPath);
+      Check(TFile.ReadAllText(LPath, TEncoding.UTF8) = 'old', 'existing client config unchanged');
+    end;
+
+    // Overrides are changed only for this short-lived fixture process.
+    LPath := TPath.Combine(LDirectory, 'alternate.cfg');
+    Check(SetEnvironmentVariable('DAI_LM_STUDIO_CONFIG', PChar(LPath)), 'synthetic custom configuration');
+    ExpectDenied(LPath);
+    Check(SetEnvironmentVariable('CODEX_HOME', PChar(LDirectory)), 'synthetic CODEX_HOME');
+    ExpectDenied(TPath.Combine(LDirectory, 'config.toml'));
+    Check(SetEnvironmentVariable('CLAUDE_CONFIG_DIR', PChar(LDirectory)), 'synthetic CLAUDE_CONFIG_DIR');
+    ExpectDenied(TPath.Combine(LDirectory, 'settings.json'));
+    LPolicy := TPath.Combine(LDirectory, 'Other.DAI.Permissions.JSON');
+    LLink := TPath.Combine(LDirectory, 'Alias.txt');
+    if CreateHardLink(PChar(LLink), PChar(LPolicy), nil) then
+    begin
+      ExpectDenied(LLink);
+      Check(TFile.ReadAllText(LPolicy, TEncoding.UTF8) = 'old', 'policy contents remain intact through a hard link');
+    end
+    else
+      Writeln('SKIP: the temporary volume does not support hard links.');
+  finally
+    LEdits.Free;
+    TDirectory.Delete(LDirectory, True);
   end;
 end;
 
@@ -1002,7 +1167,9 @@ begin
     System.Classes.RegisterClass(TDAIFormTextFixture);
     RunChecks;
     CheckOpenForeignFileGuards;
+    CheckExternalConsent;
     CheckPermissionPolicyWriteGuards;
+    CheckProtectedConfigs;
     CheckLoadedFileGuards;
     CheckInterfaceReads;
     CheckUnitWriteGuards;

@@ -32,6 +32,8 @@ uses
   h5u.DAI.Settings in 'OptionsTests\h5u.DAI.Settings.pas',
   h5u.DAI.Consts,
   h5u.DAI.Localization,
+  h5u.DAI.OTA.Permissions,
+  h5u.DAI.Permissions.Workspace,
   h5u.DAI.Types,
   h5u.DAI.Options.Frame in '..\Source\h5u.DAI.Options.Frame.pas';
 
@@ -96,7 +98,7 @@ begin
   Result := nil;
   for LComponent in AFrame do
     if LComponent is TEdit then
-      if TEdit(LComponent).NumbersOnly = APort then
+      if not TEdit(LComponent).ReadOnly and (TEdit(LComponent).NumbersOnly = APort) then
       begin
         Check(not Assigned(Result), 'Port/token edit is unique');
         Result := TEdit(LComponent);
@@ -2347,6 +2349,8 @@ var
   LHost: TForm;
   LApplicationHandle: HWND;
   LOriginalProject, LLoadedProject: string;
+  LParents: TComboBox;
+  LPaths: TMemo;
   LManager: TDAIPermissionManager;
   LCategory: TDAIPermissionCategory;
   LGlobal, LProject: TComboBox;
@@ -2458,7 +2462,7 @@ begin
       LFrame.StoreToSettings;
     except
       on E: EInvalidOperation do
-        LFailed := Pos('aktive Projekt hat gewechselt', E.Message) > 0;
+        LFailed := Pos('Projekt oder Gruppe hat gewechselt', E.Message) > 0;
     end;
     Check(LFailed, 'Project switch rejects captured permission drafts');
     Check((LManager.WriteCount = 0) and (TDAISettings.Instance.SaveCount = LSettingsSaveCount), 'Project guard runs before all persistence');
@@ -2538,7 +2542,59 @@ begin
     Check(LManager.WriteCount = LWriteCount + 1, 'Disabled controls cannot persist reference or project changes');
     Check((LManager.Writes[High(LManager.Writes)].ProjectKey = '') and (LManager.Writes[High(LManager.Writes)].Category = pcIDEOptions),
       'No-project save persists only the intended global IDE setting');
+    Check(TCheckBox(LFrame.FindComponent('DAIWorkspaceDefault')).Checked, 'Global project folder is on by default');
+    Check(not TComboBox(LFrame.FindComponent('DAIWorkspaceParents')).Enabled and
+      not TMemo(LFrame.FindComponent('DAIScopedWriteDirectories')).Enabled, 'Parent grants disabled without an owner');
+    Check(TMemo(LFrame.FindComponent('DAIGlobalWriteDirectories')).Enabled, 'Global folder list remains accessible');
+    Check(not TCheckBox(LFrame.FindComponent('DAIFollowDirectoryLinks')).Checked, 'Directory links blocked by default');
+    TCheckBox(LFrame.FindComponent('DAIFollowDirectoryLinks')).Checked := True;
+    TMemo(LFrame.FindComponent('DAIGlobalWriteDirectories')).Text := 'D:\External';
+    FreeAndNil(LFrame);
+    Check(TDAIWorkspace.SaveCount = 0, 'Unchanged settings and cancellation never save directory rules');
+
+    SyntheticProjectFileName := LLoadedProject;
+    TDAIOTAPermissions.TestOwner := 'C:\SyntheticDAITest\Sub\Group\Example.groupproj';
+    CreateFrame;
+    Check(not TCheckBox(LFrame.FindComponent('DAIFollowDirectoryLinks')).Checked, 'Cancel discards directory link draft');
+    TCheckBox(LFrame.FindComponent('DAIFollowDirectoryLinks')).Checked := True;
+    LParents := TComboBox(LFrame.FindComponent('DAIWorkspaceParents'));
+    LPaths := TMemo(LFrame.FindComponent('DAIScopedWriteDirectories'));
+    Check(LParents.Enabled and LPaths.Enabled and (LParents.Items.Count = 3), 'Group grants expose zero, one or two parent levels');
+    LParents.ItemIndex := 2;
+    LParents.OnChange(LParents);
+    Check(TEdit(LFrame.FindComponent('DAIScopedWorkspaceRoot')).Text = 'C:\SyntheticDAITest', 'Parent preview starts at the group file');
+    ChoosePermission(LFrame, 'Project', pcCompile, 5);
+    LPaths.Text := '..\Shared';
+    TDAIOTAPermissions.TestOwner := 'C:\SyntheticDAITest\Different.groupproj';
+    LFailed := False;
+    try
+      LFrame.StoreToSettings;
+    except
+      on EInvalidOperation do LFailed := True;
+    end;
+    Check(LFailed and (TDAIWorkspace.SaveCount = 0), 'Draft paths cannot cross a group switch');
+    TDAIOTAPermissions.TestOwner := 'C:\SyntheticDAITest\Sub\Group\Example.groupproj';
+    SyntheticProjectFileName := 'C:\SyntheticDAITest\Other.dproj';
+    LFrame.StoreToSettings;
+    Check((TDAIWorkspace.SaveCount = 1) and (TDAIWorkspace.LastOwner = TDAIOTAPermissions.TestOwner) and
+      (TDAIWorkspace.Scoped.ParentLevels = 2) and (TDAIWorkspace.Scoped.Directories = '..\Shared'), 'Scoped paths saved once under the original group');
+    Check((TDAIOTAPermissions.Reviews = 1) and (LManager.Writes[High(LManager.Writes)].ProjectKey = TDAIOTAPermissions.TestOwner),
+      'Changing paths and permission levels together reviews conflicts only once');
+    LFrame.StoreToSettings;
+    Check(TDAISettings.Instance.FollowDirectoryLinks, 'Global directory link preference saved');
+    Check((TDAIWorkspace.SaveCount = 1) and (TDAIOTAPermissions.Reviews = 1), 'Unchanged frame does not prompt again');
+    TMemo(LFrame.FindComponent('DAIGlobalWriteDirectories')).Text := '..\relative';
+    LSettingsSaveCount := TDAISettings.Instance.SaveCount;
+    LFailed := False;
+    try
+      LFrame.StoreToSettings;
+    except
+      on EArgumentException do LFailed := True;
+    end;
+    Check(LFailed and (TDAISettings.Instance.SaveCount = LSettingsSaveCount), 'Invalid folder validation precedes settings persistence');
   finally
+    TDAIOTAPermissions.TestOwner := '';
+    TDAIWorkspace.Scoped := Default(TDAIWorkspaceRule);
     LFrame.Free;
     Application.Handle := LApplicationHandle;
     LHost.Free;
@@ -2603,6 +2659,9 @@ var
   procedure CreateFrame;
   begin
     LFrame := TDAIOptionsFrame.Create(LHost);
+    // This fixture models a full-height options page inside an outer viewport.
+    // Leave room for both panel bevels, independently of the number of controls.
+    LPanel.Height := LFrame.Height + 2 * LPanel.BevelWidth + 8;
     LFrame.Parent := LPanel;
     LFrame.HandleNeeded;
   end;
@@ -2626,7 +2685,7 @@ begin
     LViewport.AutoScroll := True;
     LPanel := TPanel.Create(LHost);
     LPanel.Parent := LViewport;
-    LPanel.SetBounds(0, 0, 830, 2200);
+    LPanel.SetBounds(0, 0, 830, LViewport.ClientHeight);
     CreateFrame;
     LCombo := LFrame.FindComponent('DAIClientComboBox') as TComboBox;
     LMemo := LFrame.FindComponent('DAIClientStatusMemo') as TMemo;

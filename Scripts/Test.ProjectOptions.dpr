@@ -9,6 +9,7 @@ uses
   System.SysUtils,
   ToolsAPI,
   DAI.ProjectOptions.Fixture,
+  h5u.DAI.Permissions.Dialog,
   h5u.DAI.OTA.ProjectOptions,
   h5u.DAI.OTA.Helpers;
 
@@ -167,6 +168,65 @@ begin
   finally
     LJson.Free;
   end;
+end;
+
+procedure BuildSwitchCases;
+const
+  CName = 'DCC_AdditionalSwitches';
+
+  function EffectiveValue: string;
+  var
+    LValue: string;
+  begin
+    TDAIOTA.RunOnMainThread(
+      procedure
+      begin
+        LValue := Configs[5].GetValue(CName, True);
+      end);
+    Result := LValue;
+  end;
+
+begin
+  ResetFixture;
+  TDAIPermissionDialog.Reset;
+  Nodes[0].Define(CName, '@inherited.rsp');
+  ExpectRejected(
+    procedure
+    begin
+      Discard(TDAIProjectOptionsService.SetOption('', 'Cfg_1_Win32', 'Win32', CName, '-Q', 'replace'));
+    end, 'Additional switches require single-use approval at write time');
+  Check((TDAIPermissionDialog.Calls = 1) and (EffectiveValue = '@inherited.rsp'), 'Denial precedes mutation');
+  Check(TDAIPermissionDialog.Details.Contains('@inherited.rsp') and TDAIPermissionDialog.Details.Contains('-Q'),
+    'Option prompt shows the old inherited value and the proposed one');
+  TDAIPermissionDialog.Allow := True;
+  Discard(TDAIProjectOptionsService.SetOption('', 'Cfg_1_Win32', 'Win32', CName, '-Q', 'replace'));
+  Check(EffectiveValue = '-Q', 'Additional switches changed after consent');
+  TDAIPermissionDialog.Allow := False;
+  ExpectRejected(
+    procedure
+    begin
+      Discard(TDAIProjectOptionsService.RemoveOption('', 'Cfg_1_Win32', 'Win32', CName));
+    end, 'Removing a local override needs a separate permission');
+  Check(EffectiveValue = '-Q', 'Declined removal leaves the override intact');
+  Check(TDAIPermissionDialog.Details.Contains('@inherited.rsp'), 'Removal shows the value restored by inheritance');
+  TDAIPermissionDialog.Allow := True;
+  TDAIPermissionDialog.DuringPrompt :=
+    procedure
+    begin
+      Nodes[0].Define(CName, '@changed.rsp');
+    end;
+  ExpectRejected(
+    procedure
+    begin
+      Discard(TDAIProjectOptionsService.RemoveOption('', 'Cfg_1_Win32', 'Win32', CName));
+    end, 'A different inherited value needs new consent');
+  Check(EffectiveValue = '-Q', 'Changed inheritance leaves local override intact');
+  TDAIPermissionDialog.Reset;
+  Nodes[0].Define(CName, '@inherited.rsp');
+  TDAIPermissionDialog.Allow := True;
+  Discard(TDAIProjectOptionsService.RemoveOption('', 'Cfg_1_Win32', 'Win32', CName));
+  Check(EffectiveValue = '@inherited.rsp', 'Delphi restores inherited switches');
+  TDAIPermissionDialog.Reset;
 end;
 
 procedure ReadCases;
@@ -757,6 +817,7 @@ begin
     Check(BorlandIDEServices = nil, 'isolated options tests do not use a live IDE host');
     FixtureRoot := TPath.Combine(TPath.GetDirectoryName(ParamStr(0)), 'VirtualWorkspaceNotCreated');
     Check(not TDirectory.Exists(FixtureRoot), 'synthetic project workspace does not exist');
+    BuildSwitchCases;
     ReadCases;
     ConfigurationDiscoveryCases;
     EmptyValueAndDefaultMergeCases;

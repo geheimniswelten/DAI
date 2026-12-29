@@ -2,6 +2,7 @@
 {$APPTYPE CONSOLE}
 uses
   System.SysUtils, System.JSON, ToolsAPI,
+  h5u.DAI.Types, h5u.DAI.OTA.SourceBuffer,
   h5u.DAI.OTA.Helpers, h5u.DAI.OTA.EditorContext, DAI.CursorExpression.Fixture;
 
 type
@@ -11,6 +12,7 @@ type
   public
     constructor Create(const AFileName: string);
     function GetFileName: string;
+    function GetModified: Boolean;
   end;
 
 var
@@ -26,6 +28,11 @@ constructor TProjectStub.Create(const AFileName: string);
 begin
   inherited Create;
   FFileName := AFileName;
+end;
+
+function TProjectStub.GetModified: Boolean;
+begin
+  Result := False;
 end;
 
 function TProjectStub.GetFileName: string;
@@ -273,9 +280,24 @@ begin
   BorlandIDEServices := nil;
 end;
 
+procedure CheckProtectedTab;
+begin
+  Setup('unchanged', 0);
+  Source.Name := 'C:\workspace\Other.dai.permissions.json';
+  try
+    CloseEditorTab(Source.Name).Free;
+    Check(False, 'protected policy tab must not be activated for closing');
+  except
+    on E: EDAIAccessDenied do
+      Check(Source.ReadersCreated = 0, 'protected policy rejected before editor access');
+  end;
+  BorlandIDEServices := nil;
+end;
+
 begin
   try
     Tests;
+    CheckProtectedTab;
     CheckSnapshotMetadata;
     CheckPascalBlocks;
     BorlandIDEServices := nil;

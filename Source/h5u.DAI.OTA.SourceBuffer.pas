@@ -16,6 +16,7 @@ implementation
 uses
   System.Classes,
   h5u.DAI.OTA.Helpers,
+  h5u.DAI.Permissions.FileGuard,
   h5u.DAI.Settings,
   h5u.DAI.Source.Expression,
   h5u.DAI.Types;
@@ -96,6 +97,7 @@ begin
   if Trim(AFileName) = '' then
     raise EArgumentException.Create('file muss einen Dateinamen enthalten.');
   LFileName := TDAISettings.Instance.ExpandPath(AFileName);
+  DAIRequireToolFile(LFileName);
   LClosed := False;
   TDAIOTA.RunOnMainThread(
     procedure

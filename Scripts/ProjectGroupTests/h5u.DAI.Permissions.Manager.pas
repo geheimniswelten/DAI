@@ -2,6 +2,8 @@
 
 interface
 
+uses h5u.DAI.Types;
+
 type
   TDAIPermissionManager = class
   private
@@ -9,6 +11,7 @@ type
   public
     class function Instance: TDAIPermissionManager; static;
     class destructor Finalize;
+    function Authorize(const ACategory: TDAIPermissionCategory; const AOperation, AResource: string; const AContext: TDAIRequestContext): Boolean;
     procedure ClearProjectSession(const AProject: string);
   end;
 
@@ -24,6 +27,11 @@ begin
   if FInstance = nil then
     FInstance := TDAIPermissionManager.Create;
   Result := FInstance;
+end;
+
+function TDAIPermissionManager.Authorize(const ACategory: TDAIPermissionCategory; const AOperation, AResource: string; const AContext: TDAIRequestContext): Boolean;
+begin
+  Result := False;
 end;
 
 procedure TDAIPermissionManager.ClearProjectSession(const AProject: string);

@@ -18,7 +18,7 @@ begin
   CheckHealthGlyph('Inactive', 'An inactive server retains Pause despite a missing registration');
   Check(GHost.DAIAction.Caption = 'DAI inaktiv', 'Missing registration does not override the inactive caption');
   Check(Pos(TDAIClientRegistration.HealthDetails, GHost.DAIAction.Hint) > 0, 'Missing-registration details appear in the hint');
-  Check(Pos('kein aktiver Port', GHost.DAIAction.Hint) > 0, 'Inactive warning still states the inactive runtime');
+  Check(Pos('abgemeldet. Gespeicherter HTTP-Port', GHost.DAIAction.Hint) > 0, 'Inactive warning still states the inactive runtime');
   LCount := TDAIClientRegistration.HealthCount;
   for LIndex := 1 to 5 do
     TDAIIDEToolbar.Refresh;

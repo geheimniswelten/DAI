@@ -12,6 +12,9 @@ type
     class procedure SetLevel(const ACategory: TDAIPermissionCategory; const AProjectFileName: string; const ALevel: TDAIPermissionLevel); static;
     class function TryGetProjectLevel(const ACategory: TDAIPermissionCategory; const AProjectFileName: string; out ALevel: TDAIPermissionLevel): Boolean; static;
     class procedure RemoveProjectLevel(const ACategory: TDAIPermissionCategory; const AProjectFileName: string); static;
+    class function OwnPolicy(const AProject: string; out AGroupReference: string): Boolean; static;
+    class function IgnoresGroup(const AProject, AGroup: string): Boolean; static;
+    class procedure SetGroupDecision(const AProject, AGroup: string; const ADecision: TDAIGroupDecision; const APrevious: string = ''); static;
     class function ProjectSettingsFileName(const AProjectFileName: string): string; static;
   end;
 
@@ -24,6 +27,7 @@ uses
   System.SysUtils,
   System.Win.Registry,
   Winapi.Windows,
+  h5u.DAI.Permissions.FileGuard,
   h5u.DAI.Settings;
 
 function ReadJsonObject(const AFileName: string): TJSONObject;
@@ -35,6 +39,7 @@ begin
     Exit;
 
   try
+    DAIRequireSafePath(AFileName);
     LJson := TJSONObject.ParseJSONValue(TFile.ReadAllText(AFileName, TEncoding.UTF8));
     if LJson is TJSONObject then
       Result := TJSONObject(LJson)
@@ -137,6 +142,14 @@ begin
   end;
 end;
 
+procedure SaveProjectPolicy(const AFileName: string; const ARoot: TJSONObject);
+begin
+  // Only the permission UI may update the sidecar. A redirected path must
+  // never turn that decision into a write to an unrelated file.
+  DAIRequireSafePath(AFileName);
+  TFile.WriteAllText(AFileName, ARoot.Format(2), TEncoding.UTF8);
+end;
+
 procedure WriteProjectLevel(const ACategory: TDAIPermissionCategory; const AProjectFileName: string; const ALevel: TDAIPermissionLevel);
 var
   LFileName: string;
@@ -148,6 +161,7 @@ begin
   if LFileName = '' then
     Exit;
 
+  DAIRequireSafePath(LFileName);
   LRoot := ReadJsonObject(LFileName);
   if not Assigned(LRoot) then
   begin
@@ -176,11 +190,12 @@ begin
       LRoot.AddPair('permissions', LPermissions);
     end;
 
+    LRoot.RemovePair('permission_group').Free;
     LPermissions.RemovePair(DAIPermissionCategoryKey(ACategory)).Free;
     LPermissions.AddPair(DAIPermissionCategoryKey(ACategory), DAIPermissionLevelKey(ALevel));
 
     ForceDirectories(TPath.GetDirectoryName(LFileName));
-    TFile.WriteAllText(LFileName, LRoot.Format(2), TEncoding.UTF8);
+    SaveProjectPolicy(LFileName, LRoot);
   finally
     LRoot.Free;
   end;
@@ -205,7 +220,125 @@ class function TDAIPermissionStore.ProjectSettingsFileName(const AProjectFileNam
 begin
   if Trim(AProjectFileName) = '' then
     Exit('');
-  Result := ChangeFileExt(TPath.GetFullPath(AProjectFileName), '.dai.permissions.json');
+  // Foo.dproj and Foo.groupproj can live side by side.
+  Result := TPath.GetFullPath(AProjectFileName);
+  if DAIIsGroupFile(Result) then
+    Result := Result + '.dai.permissions.json'
+  else
+    Result := ChangeFileExt(Result, '.dai.permissions.json');
+end;
+
+class function TDAIPermissionStore.OwnPolicy(const AProject: string; out AGroupReference: string): Boolean;
+var
+  LFile: string;
+  LObject: TJSONObject;
+  LReference, LPermissions: TJSONValue;
+begin
+  AGroupReference := '';
+  LFile := ProjectSettingsFileName(AProject);
+  Result := (LFile <> '') and TFile.Exists(LFile);
+  if not Result then
+    Exit;
+  // A malformed or unreadable local policy never falls through to a group.
+  LObject := ReadJsonObject(LFile);
+  try
+    if not Assigned(LObject) then
+      Exit;
+    LReference := LObject.GetValue('permission_group');
+    LPermissions := LObject.GetValue('permissions');
+    if (PolicyVersion(LObject) <> 2) or not (LReference is TJSONString) or not (LPermissions is TJSONObject) then
+      Exit;
+    if (TJSONObject(LPermissions).Count <> 0) or (Trim(LReference.Value) = '') then
+      Exit;
+    AGroupReference := LReference.Value;
+    Result := False;
+  finally
+    LObject.Free;
+  end;
+end;
+
+function IncludesGroup(const AList: TJSONArray; const AGroup: string): Boolean;
+var
+  LValue: TJSONValue;
+begin
+  for LValue in AList do
+    if (LValue is TJSONString) and SameText(LValue.Value, AGroup) then
+      Exit(True);
+  Result := False;
+end;
+
+class function TDAIPermissionStore.IgnoresGroup(const AProject, AGroup: string): Boolean;
+var
+  LObject: TJSONObject;
+  LList: TJSONValue;
+begin
+  Result := False;
+  LObject := ReadJsonObject(ProjectSettingsFileName(AProject));
+  try
+    if not Assigned(LObject) then
+      Exit;
+    LList := LObject.GetValue('ignored_group_checks');
+    if LList is TJSONArray then
+      Result := IncludesGroup(TJSONArray(LList), AGroup);
+  finally
+    LObject.Free;
+  end;
+end;
+
+class procedure TDAIPermissionStore.SetGroupDecision(const AProject, AGroup: string; const ADecision: TDAIGroupDecision; const APrevious: string);
+var
+  LFile: string;
+  LObject: TJSONObject;
+  LValue: TJSONValue;
+  LList: TJSONArray;
+begin
+  if ADecision = gdKeep then
+    Exit;
+  if (AProject = '') or (AGroup = '') or SameText(AProject, AGroup) then
+    raise EArgumentException.Create('Projekt und Projektgruppe müssen eindeutig angegeben sein.');
+  LFile := ProjectSettingsFileName(AProject);
+  DAIRequireSafePath(LFile);
+  LObject := ReadJsonObject(LFile);
+  if not Assigned(LObject) then
+  begin
+    if TFile.Exists(LFile) then
+      raise EInvalidOperation.Create('Ungültige Projektberechtigungen werden nicht überschrieben.');
+    LObject := TJSONObject.Create;
+    LObject.AddPair('version', TJSONNumber.Create(2));
+    LObject.AddPair('permissions', TJSONObject.Create);
+    if (ADecision = gdIgnore) and (APrevious <> '') then
+      LObject.AddPair('permission_group', APrevious);
+  end;
+  try
+    if (PolicyVersion(LObject) <> 2) or not (LObject.GetValue('permissions') is TJSONObject) then
+      raise EInvalidOperation.Create('Ungültige Projektberechtigungen werden nicht überschrieben.');
+    if ADecision = gdFollow then
+    begin
+      LObject.RemovePair('permission_group').Free;
+      LObject.AddPair('permission_group', AGroup);
+      LObject.RemovePair('permissions').Free;
+      LObject.AddPair('permissions', TJSONObject.Create);
+    end
+    else
+    begin
+      LValue := LObject.GetValue('ignored_group_checks');
+      if Assigned(LValue) and not (LValue is TJSONArray) then
+        raise EInvalidOperation.Create('Die vorhandene Liste der Projektgruppen ist ungültig.');
+      if LValue is TJSONArray then
+        LList := TJSONArray(LValue)
+      else
+      begin
+        LList := TJSONArray.Create;
+        LObject.AddPair('ignored_group_checks', LList);
+      end;
+      if IncludesGroup(LList, AGroup) then
+        Exit;
+      LList.Add(AGroup);
+    end;
+    SaveProjectPolicy(LFile, LObject);
+  finally
+    LObject.Free;
+  end;
 end;
 
 class function TDAIPermissionStore.TryGetProjectLevel(const ACategory: TDAIPermissionCategory; const AProjectFileName: string; out ALevel: TDAIPermissionLevel): Boolean;
@@ -231,6 +364,7 @@ begin
   if not TFile.Exists(LFileName) then
     Exit;
 
+  DAIRequireSafePath(LFileName);
   LRoot := ReadJsonObject(LFileName);
   try
     if not Assigned(LRoot) then
@@ -247,7 +381,7 @@ begin
       Exit;
 
     LPermissions.RemovePair(DAIPermissionCategoryKey(ACategory)).Free;
-    TFile.WriteAllText(LFileName, LRoot.Format(2), TEncoding.UTF8);
+    SaveProjectPolicy(LFileName, LRoot);
   finally
     LRoot.Free;
   end;

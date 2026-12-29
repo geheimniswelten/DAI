@@ -16,12 +16,14 @@ if ([string]::IsNullOrWhiteSpace($Compiler)) {
 }
 $testProjectRoot = Split-Path -Parent $PSScriptRoot
 $testRunRoot = Join-Path $testProjectRoot ('Work\registration-' + [Guid]::NewGuid().ToString('N'))
-$testBin = Join-Path $testProjectRoot ('Build\Tests-ClientRegistration-' + $Platform)
-$testDcu = Join-Path $testProjectRoot ('Build\Tests-ClientRegistration-' + $Platform + '-Dcu')
+$testBin = Join-Path $testRunRoot ('Tests-ClientRegistration-' + $Platform)
+$testDcu = Join-Path $testRunRoot ('Tests-ClientRegistration-' + $Platform + '-Dcu')
 $testFixtures = Join-Path $testRunRoot 'fixtures'
 New-Item -ItemType Directory -Path $testBin, $testDcu, $testFixtures -Force | Out-Null
 $testUnitPath = (Join-Path $PSScriptRoot 'RegistrationTests') + ';' + (Join-Path $testProjectRoot 'Source') +
     ';' + (Join-Path $BdsRoot "lib\$Platform\release")
+& $Compiler '-B' '-Q' ('-E' + $testBin) ('-N0' + $testDcu) ('-U' + $testUnitPath) (Join-Path $PSScriptRoot 'RegistrationTests\DAI.PreviousBridge.dpr')
+if ($LASTEXITCODE -ne 0) { throw 'Synthetic older bridge failed to compile.' }
 $testCompilerArgs = @('-B', '-Q', ('-E' + $testBin), ('-N0' + $testDcu), ('-U' + $testUnitPath),
   (Join-Path $PSScriptRoot 'Test-ClientRegistration.dpr'))
 & $Compiler @testCompilerArgs

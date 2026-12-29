@@ -34,7 +34,7 @@ $argumentString = Extract-One '(?<body>function ArgumentString\(.*?\r\nend;\r\n)
 $requirePermission = Extract-One '(?<body>procedure RequirePermission\(.*?\r\nend;\r\n)(?=\r\nprocedure RequireFileReadPermission\()' 'RequirePermission'
 $branch = Extract-One "(?<body>  if SameText\(AName, 'ide_window_control'\) then\r\n.*?)(?=  if SameText\(AName, 'ide_logs_read'\) then)" 'window branch'
 $callHeader = Extract-One '(?<body>class function TDAIMCPTools\.CallTool\(.*?\r\nvar\r\n.*?)(?=\r\nbegin\r\n)' 'CallTool declarations'
-$actionDeclaration = [regex]::Match($callHeader, '(?m)^  LAction: string;\r?$').Value.TrimEnd("`r")
+$actionDeclaration = [regex]::Match($callHeader, '(?m)^  LAction, LImageSource: string;\r?$').Value.TrimEnd("`r")
 $contextDeclaration = [regex]::Match($callHeader, '(?m)^  LContext: TDAIRequestContext;\r?$').Value.TrimEnd("`r")
 if ([string]::IsNullOrWhiteSpace($actionDeclaration) -or [string]::IsNullOrWhiteSpace($contextDeclaration)) {
     throw 'Production locals changed: update the isolated wrapper explicitly instead of silently replacing logic.'

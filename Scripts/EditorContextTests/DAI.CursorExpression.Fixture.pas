@@ -1,6 +1,6 @@
 ﻿unit DAI.CursorExpression.Fixture;
 interface
-uses System.SysUtils, ToolsAPI;
+uses System.Classes, System.SysUtils, ToolsAPI;
 type
   TSourceStub = class;
   TBlockStub = class(TInterfacedObject, IOTAEditBlock)
@@ -47,6 +47,8 @@ type
     function CharPosition(const AIndex: Integer): TOTACharPos;
     function LineStart(const ALine: Integer): Integer;
     function GetFileName: string;
+    function GetModified: Boolean;
+    procedure Show;
     function CreateReader: IOTAEditReader;
     function GetEditViewCount: Integer;
     function GetEditView(Index: Integer): IOTAEditView;
@@ -57,6 +59,8 @@ type
   public
     Editor: IOTAEditor;
     function GetCurrentEditor: IOTAEditor;
+    function GetModuleFileCount: Integer;
+    function GetModuleFileEditor(Index: Integer): IOTAEditor;
   end;
   TIDEStub = class(TInterfacedObject, IOTAModuleServices, IOTAEditorServices)
   public
@@ -72,6 +76,7 @@ type
   end;
   TPlainEditorStub = class(TInterfacedObject, IOTAEditor)
     function GetFileName: string;
+    function GetModified: Boolean;
   end;
 implementation
 type
@@ -189,6 +194,8 @@ begin
     end;
   Result.CharIndex := AIndex - LStart;
 end;
+function TSourceStub.GetModified: Boolean; begin Result := False; end;
+procedure TSourceStub.Show; begin raise EInvalidOperation.Create('Unexpected tab activation'); end;
 function TSourceStub.GetFileName: string; begin Result := Name; end;
 function TSourceStub.CreateReader: IOTAEditReader;
 begin
@@ -214,6 +221,14 @@ begin
   if Result < 0 then Result := 0;
   if Result > Count then Result := Count;
   if Result > 0 then Move(FBytes[Position], Buffer^, Result);
+end;
+function TPlainEditorStub.GetModified: Boolean; begin Result := False; end;
+function TModuleStub.GetModuleFileCount: Integer; begin Result := Ord(Assigned(Editor)); end;
+function TModuleStub.GetModuleFileEditor(Index: Integer): IOTAEditor;
+begin
+  if (Index <> 0) or not Assigned(Editor) then
+    raise ERangeError.Create('Invalid module editor index');
+  Result := Editor;
 end;
 function TModuleStub.GetCurrentEditor: IOTAEditor; begin Result := Editor; end;
 function TIDEStub.MainProjectGroup: IOTAProjectGroup; begin Result := Group; end;

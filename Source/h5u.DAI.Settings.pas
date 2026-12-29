@@ -33,6 +33,7 @@ type
     FLoadedConnectionPort: Integer;
     FLoadedConnectionToken: string;
     FCustomReadDirectories: TStringList;
+    FFollowDirectoryLinks: Boolean;
     FCustomReadDirectoriesAlwaysAllowed: Boolean;
     FRegistryRoot: string;
     function GetAllowIDEStartStop: Boolean;
@@ -76,6 +77,7 @@ type
     property Port: Integer read FPort write FPort;
     property Token: string read FToken write FToken;
     property UseSharedConnectionSettings: Boolean read FUseSharedConnectionSettings write FUseSharedConnectionSettings;
+    property FollowDirectoryLinks: Boolean read FFollowDirectoryLinks write FFollowDirectoryLinks;
     property CustomReadDirectories: TStringList read FCustomReadDirectories;
     property CustomReadDirectoriesAlwaysAllowed: Boolean read FCustomReadDirectoriesAlwaysAllowed write FCustomReadDirectoriesAlwaysAllowed;
     property RegistryRoot: string read FRegistryRoot;
@@ -92,7 +94,9 @@ uses
   Winapi.Windows,
   ToolsAPI,
   h5u.DAI.Consts,
-  h5u.DAI.Lifecycle.Policy;
+  h5u.DAI.Localization,
+  h5u.DAI.Lifecycle.Policy,
+  h5u.DAI.Permissions.FileGuard;
 
 const
   CSharedConnectionRegistryRoot = 'Software\DelphiAI\DAI\Connection';
@@ -524,6 +528,7 @@ begin
   DiscardLifecycleChange;
   DiscardManualRegistrationChange;
   FCustomReadDirectoriesAlwaysAllowed := False;
+  FFollowDirectoryLinks := False;
   FUseSharedConnectionSettings := True;
   FConnectionBaselineKnown[False] := False;
   FConnectionBaselineKnown[True] := False;
@@ -556,6 +561,8 @@ begin
           FLogAccessPoints := LRegistry.ReadBool('LogAccessPoints');
         if LRegistry.ValueExists('CustomReadDirectories') then
           FCustomReadDirectories.Text := LRegistry.ReadString('CustomReadDirectories');
+        if LRegistry.ValueExists('FollowDirectoryLinks') then
+          FFollowDirectoryLinks := LRegistry.ReadBool('FollowDirectoryLinks');
         if LRegistry.ValueExists('CustomReadDirectoriesAlwaysAllowed') then
           FCustomReadDirectoriesAlwaysAllowed := LRegistry.ReadBool('CustomReadDirectoriesAlwaysAllowed');
         if not FUseSharedConnectionSettings then
@@ -615,6 +622,7 @@ begin
   finally
     ReleaseConnectionSettingsMutex(LMutex);
   end;
+  DAISetFollowDirectoryLinks(FFollowDirectoryLinks);
 end;
 
 function TDAISettings.ReadConnectionSettings(const AShared: Boolean; out APort: Integer; out AToken: string): Boolean;
@@ -709,44 +717,21 @@ begin
 end;
 
 function TDAISettings.LocalizedProjectsDirectoryHint: string;
-const
-  CEnglish = 'Projects';
-  CGerman = 'Projekte';
-  CItalian = 'Progetti';
-  CJapanese = 'プロジェクト';
 var
-  LCandidates: TArray<string>;
-  LCandidate: string;
-  LDocumentsRoot: string;
-  LLanguage: Word;
-  LPreferredName: string;
+  LDirectory: string;
 begin
-  LLanguage := PrimaryLangID(GetUserDefaultUILanguage);
-  case LLanguage of
-    LANG_GERMAN:
-      LPreferredName := CGerman;
-    LANG_ITALIAN:
-      LPreferredName := CItalian;
-    LANG_JAPANESE:
-      LPreferredName := CJapanese;
-  else
-    LPreferredName := CEnglish;
+  // Prefer the running IDE's directory (including overrides). Neither the
+  // Studio version nor the Windows UI language determines this folder.
+  LDirectory := Trim(GetEnvironmentVariable('BDSPROJECTSDIR'));
+  if LDirectory <> '' then
+  begin
+    LDirectory := ExpandEnvironmentStringsToString(LDirectory);
+    if not LDirectory.Contains('%') and not LDirectory.Contains('$(') and
+      (LDirectory.StartsWith('\\') or ((Length(LDirectory) >= 3) and (Copy(LDirectory, 2, 2) = ':\'))) then
+      Exit(ExpandPath(LDirectory));
   end;
-
-  LDocumentsRoot := ExpandPath('%USERPROFILE%\Documents\Embarcadero\Studio\' + StudioVersion);
-  LCandidates := [
-    TPath.Combine(LDocumentsRoot, LPreferredName),
-    TPath.Combine(LDocumentsRoot, CEnglish),
-    TPath.Combine(LDocumentsRoot, CGerman),
-    TPath.Combine(LDocumentsRoot, CItalian),
-    TPath.Combine(LDocumentsRoot, CJapanese)
-  ];
-
-  for LCandidate in LCandidates do
-    if TDirectory.Exists(LCandidate) then
-      Exit(LCandidate);
-
-  Result := TPath.Combine(LDocumentsRoot, LPreferredName);
+  Result := ExpandPath('%USERPROFILE%\Documents\Embarcadero\Studio\' +
+    DAIText('Projekte', 'Projects', 'Projets', 'プロジェクト'));
 end;
 
 function TDAISettings.ReadOnlyRootDirectories: TArray<string>;
@@ -876,6 +861,7 @@ begin
       LRegistry.WriteBool('LogAccessPoints', FLogAccessPoints);
       LRegistry.WriteString('CustomReadDirectories', FCustomReadDirectories.Text);
       LRegistry.WriteBool('CustomReadDirectoriesAlwaysAllowed', FCustomReadDirectoriesAlwaysAllowed);
+      LRegistry.WriteBool('FollowDirectoryLinks', FFollowDirectoryLinks);
     finally
       LRegistry.Free;
     end;
@@ -937,6 +923,7 @@ begin
     TDAILifecyclePolicy.WriteAllowed(FAllowIDEStartStop);
     FLifecycleChangePending := False;
   end;
+  DAISetFollowDirectoryLinks(FFollowDirectoryLinks);
 end;
 
 end.

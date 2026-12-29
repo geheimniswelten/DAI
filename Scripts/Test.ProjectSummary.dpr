@@ -205,6 +205,39 @@ begin
   Result := OptionsValue;
 end;
 
+procedure TestSavedGroupMembers;
+const
+  CHeader = '<Project xmlns="http://schemas.microsoft.com/developer/msbuild/2003"><ItemGroup>';
+  CFooter = '</ItemGroup><Import Project="$(BDS)\Bin\CodeGear.Group.Targets" /></Project>';
+var
+  LGroup, LDirectory, LProject: string;
+  LFiles: TArray<string>;
+begin
+  LDirectory := TPath.Combine(FixtureRoot, 'Gruppe');
+  ForceDirectories(LDirectory);
+  LGroup := TPath.Combine(LDirectory, 'Example.groupproj');
+  LProject := TPath.Combine(FixtureRoot, 'Apps\Überblick.dproj');
+  Check(SavedProjectGroupMembership(LGroup, LProject) = sgmUnsaved, 'A deleted group is distinct from an unreadable group.');
+  TFile.WriteAllText(LGroup, CHeader + '<Projects Include="..\Apps\Überblick.dproj"><Dependencies/></Projects>' +
+    '<Projects Include="../Apps/Überblick.dpr"/><Projects Include="Pkg.dpk"/>' + CFooter, TEncoding.UTF8);
+  Check(SavedGroupProjects(LGroup, LFiles), 'Standard Delphi group markup is resolved.');
+  Check(Length(LFiles) = 2, 'Repeated project paths only appear once.');
+  Check(SameText(LFiles[0], LProject) and SameText(LFiles[1], TPath.Combine(LDirectory, 'Pkg.dproj')),
+    'Relative paths, packages, project sources and Unicode names are normalized.');
+  Check(SavedProjectGroupMembership(LGroup, ChangeFileExt(LProject, '.dpr')) = sgmMember, 'DPR resolves to the saved Delphi project.');
+  Check(SavedProjectGroupMembership(LGroup, TPath.Combine(FixtureRoot, 'Other.dproj')) = sgmAbsent, 'An unrelated project is absent.');
+  TFile.WriteAllText(LGroup, CHeader + '<Projects Include="Known.dproj"/><Projects Include="$(Root)\Unresolved.dproj"/>' +
+    '<Projects Include="Conditional.dproj" Condition="1"/>' + CFooter, TEncoding.UTF8);
+  Check(not SavedGroupProjects(LGroup, LFiles), 'Unknown and conditional includes must not produce an unrestricted approval.');
+  Check((Length(LFiles) = 1) and SameText(LFiles[0], TPath.Combine(LDirectory, 'Known.dproj')), 'Only unconditional project paths are returned.');
+  Check(SavedProjectGroupMembership(LGroup, LProject) = sgmUnknown, 'Ambiguous groups never prove prior membership was lost.');
+  TFile.WriteAllText(LGroup, '<!DOCTYPE Project><Project/>');
+  Check(not SavedGroupProjects(LGroup, LFiles) and (Length(LFiles) = 0), 'DTD rejected without expanding entities.');
+  TFile.WriteAllText(LGroup, '<broken');
+  Check(not SavedGroupProjects(LGroup, LFiles) and (Length(LFiles) = 0), 'Broken group XML fails closed.');
+  Check(not SavedGroupProjects(ChangeFileExt(LGroup, '.bpg'), LFiles), 'A legacy format is not mistaken for MSBuild XML.');
+end;
+
 procedure RunTests;
 var
   LArray: TJSONArray;
@@ -387,6 +420,7 @@ begin
       FixtureRoot := TPath.Combine(TPath.GetTempPath, 'DAI-ProjectSummary-Fixture-' + TGUID.NewGuid.ToString);
       ForceDirectories(FixtureRoot);
       try
+        TestSavedGroupMembers;
         RunTests;
       finally
         if not SameText(TPath.GetDirectoryName(TPath.GetFullPath(FixtureRoot)),

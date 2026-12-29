@@ -11,58 +11,45 @@ $directory = [IO.Path]::GetFullPath([IO.Path]::Combine($ProjectDirectory, $Outpu
 $bridge = Join-Path $directory 'DAI.McpBridge.exe'
 if (-not (Test-Path -LiteralPath $bridge -PathType Leaf)) { return }
 
-$sessionId = (Get-Process -Id $PID).SessionId
-$running = Get-CimInstance -ClassName Win32_Process -Filter "Name = 'DAI.McpBridge.exe' AND SessionId = $sessionId" |
-    Where-Object { [string]::Equals($_.ExecutablePath, $bridge, [StringComparison]::OrdinalIgnoreCase) }
-$processes = @(
-    foreach ($candidate in $running) {
-        $process = Get-Process -Id $candidate.ProcessId -ErrorAction SilentlyContinue
-        if ($null -eq $process -or $process.HasExited) { continue }
-        try {
-            # Keep the handle to the checked process across the rename and stop.
-            $null = $process.Handle
-            $timeDifference = $process.StartTime.ToUniversalTime() - $candidate.CreationDate.ToUniversalTime()
-            if ($process.SessionId -eq $sessionId -and [Math]::Abs($timeDifference.Ticks) -lt 10) {
-                $process
-            } else {
-                $process.Dispose()
-            }
-        }
-        catch {
-            if (-not $process.HasExited) { throw }
-            $process.Dispose()
-        }
-    }
-)
-if ($processes.Count -eq 0) { return }
+# Build.ps1 uses DelphiCompileHelper, which handles locks and can restore
+# the previous output itself. A direct IDE build has no such helper.
+if ($env:DAI_HELPER_BUILD -eq '1') { return }
+$file = Get-Item -LiteralPath $bridge -Force
+if ($file.Attributes -band [IO.FileAttributes]::ReparsePoint) {
+    throw "Bridge-Ausgabe ist eine Verknüpfung: $bridge"
+}
 
+# Probe without truncating or changing the existing file. If exclusive write
+# access works, renaming cannot fix the compiler's output creation failure.
+$stream = $null
 try {
-    $previous = "$bridge.prebuild"
-    foreach ($path in @($bridge, $previous)) {
-        if (Test-Path -LiteralPath $path) {
-            $file = Get-Item -LiteralPath $path -Force
-            if ($file.PSIsContainer -or ($file.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
-                throw "Ungueltige Bridge-Ausgabedatei: $path"
-            }
-        }
-    }
+    $stream = [System.IO.File]::Open($bridge, [System.IO.FileMode]::Open,
+        [System.IO.FileAccess]::Write, [System.IO.FileShare]::None)
+    return
+}
+catch [System.IO.IOException] { }
+catch [System.UnauthorizedAccessException] { }
+finally { if ($null -ne $stream) { $stream.Dispose() } }
 
-    # Take the old image out of the way first. The IDE can reconnect while the
-    # compiler is running and would otherwise restart the old broker.
-    Move-Item -LiteralPath $bridge -Destination $previous -Force
-    foreach ($process in $processes) {
-        try {
-            if (-not $process.HasExited) {
-                Stop-Process -InputObject $process -Force
-                if (-not $process.WaitForExit(5000)) { throw "Bridge-PID $($process.Id) wurde nicht beendet." }
-            }
+# Match DelphiCompileHelper's scheme. Never replace a locked backup.
+for ($number = 1; $number -le 9999; $number++) {
+    $backupName = 'DAI.McpBridge.exe.deleted'
+    if ($number -gt 1) { $backupName += $number }
+    $backup = Join-Path $directory $backupName
+    if (Test-Path -LiteralPath $backup) {
+        $existing = Get-Item -LiteralPath $backup -Force
+        if ($existing.PSIsContainer -or
+            ($existing.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) {
+            continue
         }
+        try { Remove-Item -LiteralPath $backup -Force -ErrorAction Stop }
         catch {
-            if (-not $process.HasExited) { throw }
+            # A previous IDE process may still hold this backup too.
+            continue
         }
     }
-    Write-Host "DAI-Bridge-Ausgabe freigegeben (Windows-Sitzung $sessionId): $bridge"
+    Rename-Item -LiteralPath $bridge -NewName $backupName -ErrorAction Stop
+    Write-Host "Blockierte Ausgabe umbenannt: $backup"
+    return
 }
-finally {
-    foreach ($process in $processes) { $process.Dispose() }
-}
+throw "Kein freier Sicherungsname für $bridge."

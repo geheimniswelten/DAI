@@ -97,6 +97,47 @@ begin
   end;
 end;
 
+procedure CheckProtectedConfigRouting;
+var
+  LFile, LTool: string;
+  LArguments, LResult: TJSONObject;
+  LDenied: Boolean;
+begin
+  for LFile in ['Current.dai.permissions.json', 'Other.DAI.PERMISSIONS.JSON', '.claude\settings.json',
+    '.codex\config.toml', 'mcp.json', 'client.dai-registration.json'] do
+    for LTool in ['file_write', 'file_edit', 'file_open', 'file_activate'] do
+    begin
+      TDAIPermissionManager.Instance.Reset(True, True);
+      TDAIFileService.Reset;
+      TDAIProjectService.Reset;
+      LArguments := TJSONObject.Create;
+      try
+        LArguments.AddPair('file', 'C:\SyntheticDAITest\' + LFile);
+        if LTool = 'file_write' then
+          LArguments.AddPair('content', 'new')
+        else if LTool = 'file_edit' then
+        begin
+          LArguments.AddPair('expected_sha256', 'snapshot');
+          LArguments.AddPair('edits', TJSONObject.ParseJSONValue('[{"old_text":"old","new_text":"new"}]'));
+        end
+        else
+          LArguments.AddPair('line', TJSONNumber.Create(1));
+        LDenied := False;
+        try
+          LResult := DispatchProjectMutation(LTool, LArguments, Context);
+          LResult.Free;
+        except
+          on E: EDAIAccessDenied do LDenied := True;
+        end;
+        Check(LDenied, LTool + ' must reject protected configuration names');
+        Check(Length(TDAIPermissionManager.Instance.Requests) = 0, 'disallowed file operations never prompt for broader permissions');
+        Check((TDAIFileService.WriteCalls = 0) and (TDAIProjectService.OpenCalls = 0), 'disallowed targets do not reach the IDE');
+      finally
+        LArguments.Free;
+      end;
+    end;
+end;
+
 procedure CheckFileEditArgumentTypes;
 const
   CArguments: array[0..6] of string = (
@@ -126,6 +167,35 @@ begin
         on E: EArgumentException do LRejected := True;
       end;
       Check(LRejected and (TDAIFileService.WriteCalls = 0), 'Invalid explicit file-edit argument types never reach mutation service');
+    finally
+      LArguments.Free;
+    end;
+  end;
+end;
+
+procedure CheckNewProjectFiles;
+var
+  LExt, LPath: string;
+  LArguments: TJSONObject;
+  LDenied: Boolean;
+begin
+  for LExt in ['.dproj', '.dpk', '.dpr', '.groupproj', '.bdsgroup', '.bpg'] do
+  begin
+    TDAIPermissionManager.Instance.Reset(False, True);
+    TDAIFileService.Reset;
+    TDAIFileService.EditorOpen := False;
+    LPath := 'C:\SyntheticDAITest\New' + LExt;
+    LArguments := TJSONObject.Create;
+    try
+      LArguments.AddPair('file', LPath).AddPair('content', 'new project').AddPair('save', TJSONBool.Create(True));
+      LDenied := False;
+      try
+        DispatchProjectMutation('file_write', LArguments, Context).Free;
+      except
+        on EAbort do LDenied := True;
+      end;
+      Check(LDenied and (TDAIFileService.WriteCalls = 0), 'new project/group files require global creation rights');
+      CheckRequest(True, LPath);
     finally
       LArguments.Free;
     end;
@@ -260,6 +330,7 @@ begin
       Check(TDAIFileService.PermissionCountAtRead = 1, 'Permission precedes any source read');
       Check(TDAIFileService.LastFile = AFile, 'Read target is forwarded unchanged');
       Check((TDAIFileService.LastMaximumCharacters = 1234) and not TDAIFileService.LastInterfacesOnly, 'Content options survive permission classification');
+      Check(TDAIFileService.LastAllowPrompt = SameText(ATool, 'file_read'), 'Only the direct file read tool can request one-time consent');
       if AEditorOpen then
         Check(LResult.GetValue<string>('source') = 'editor_buffer', 'Opened references keep the current editor content route')
       else
@@ -467,7 +538,9 @@ begin
     Context.ClientName := 'isolated-permission-test';
     CheckContextValidation;
     CheckProjectOpenStatus;
+    CheckNewProjectFiles;
     CheckFileEditArgumentTypes;
+    CheckProtectedConfigRouting;
     CheckSourceReadPermissions;
     CheckEditorContextPermissions;
     for LExtension in CExtensions do

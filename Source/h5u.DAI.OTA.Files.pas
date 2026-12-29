@@ -21,7 +21,9 @@ type
       const AFilenameRegex: string = ''; const AContentQuery: string = ''; const AContentUseRegex: Boolean = False;
       const ACaseSensitive: Boolean = False; const AWholeWord: Boolean = False): TJSONArray; static;
     class function ReferenceRoots: TJSONArray; static;
-    class function ReadFile(const AFileName: string; const AMaximumCharacters: Integer; const AInterfacesOnly: Boolean = True): TJSONObject; static;
+    class function CreatesProjectFile(const APath: string): Boolean; static;
+    class function ReadFile(const AFileName: string; const AMaximumCharacters: Integer; const AInterfacesOnly: Boolean = True;
+      const AAllowPrompt: Boolean = False): TJSONObject; static;
     class function ReadIndexFiles(const AFileNames: TArray<string>; const AMaximumBytes: Integer): TArray<TDAIIndexFileText>; static;
     class function EditFile(const AFileName, AExpectedSha256: string; const AEdits: TJSONValue; const ASave: Boolean; out AUsedEditorBuffer: Boolean): TJSONObject; static;
     class function WriteFile(const AFileName: string; const AContent: string; const AExpectedSha256: string; const ASave: Boolean; out AUsedEditorBuffer: Boolean):
@@ -45,54 +47,12 @@ uses
   h5u.DAI.Consts,
   h5u.DAI.OTA.Helpers,
   h5u.DAI.OTA.ProjectSummary,
+  h5u.DAI.Permissions.FileGuard,
   h5u.DAI.Settings,
   h5u.DAI.Source.Regex,
   h5u.DAI.Source.View,
   h5u.DAI.Text.Encoding,
   h5u.DAI.Types;
-
-function IsPermissionPolicyFile(const AFileName: string): Boolean;
-var
-  LBaseName: string;
-  LStreamSeparator: Integer;
-begin
-  LBaseName := Copy(AFileName, LastDelimiter('\/', AFileName) + 1, MaxInt);
-  LStreamSeparator := Pos(':', LBaseName);
-  if LStreamSeparator > 0 then
-    SetLength(LBaseName, LStreamSeparator - 1);
-  Result := EndsText('.dai.permissions.json', LBaseName.TrimRight([' ', '.']));
-end;
-
-procedure RequireNoPermissionPolicyWrite(const AFileName: string);
-var
-  LBaseName: string;
-  LPath: string;
-  LResolvedPath: string;
-  LRequired: DWORD;
-  LStreamSeparator: Integer;
-  LWritten: DWORD;
-begin
-  // Project write access must not grant itself compilation or execution rights.
-  if IsPermissionPolicyFile(AFileName) then
-    raise EDAIAccessDenied.Create('DAI-Projektberechtigungen dürfen nur über die DAI-Berechtigungsabfrage oder die DAI-Optionen geändert werden.');
-  LPath := AFileName;
-  LBaseName := Copy(LPath, LastDelimiter('\/', LPath) + 1, MaxInt);
-  LStreamSeparator := Pos(':', LBaseName);
-  if LStreamSeparator > 0 then
-    SetLength(LPath, Length(LPath) - Length(LBaseName) + LStreamSeparator - 1);
-  // Existing 8.3 aliases must resolve before comparing the protected basename.
-  // Nonexistent targets are covered by the lexical check above.
-  LRequired := GetLongPathNameW(PWideChar(LPath), nil, 0);
-  if LRequired = 0 then
-    Exit;
-  SetLength(LResolvedPath, LRequired);
-  LWritten := GetLongPathNameW(PWideChar(LPath), PWideChar(LResolvedPath), LRequired);
-  if (LWritten = 0) or (LWritten >= LRequired) then
-    Exit;
-  SetLength(LResolvedPath, LWritten);
-  if IsPermissionPolicyFile(LResolvedPath) then
-    raise EDAIAccessDenied.Create('DAI-Projektberechtigungen dürfen nur über die DAI-Berechtigungsabfrage oder die DAI-Optionen geändert werden.');
-end;
 
 function PreparePascalIndentation(const AFileName, AText: string; const ASourceEditor: IOTASourceEditor): string;
 var
@@ -314,24 +274,10 @@ begin
   Result := LResult;
 end;
 
-procedure RequireNoReparseReadPath(const APath: string);
-var
-  LAttributes: DWORD;
-  LCurrent, LParent: string;
+procedure RequireReadablePath(const APath: string);
 begin
-  LCurrent := TDAIOTA.NormalizeFileName(APath);
-  while LCurrent <> '' do
-  begin
-    LAttributes := GetFileAttributesW(PWideChar(LCurrent));
-    if LAttributes = INVALID_FILE_ATTRIBUTES then
-      raise EInvalidOperation.CreateFmt('Der Lesepfad konnte nicht geprüft werden: %s (%s).', [LCurrent, SysErrorMessage(GetLastError)]);
-    if (LAttributes and FILE_ATTRIBUTE_REPARSE_POINT) <> 0 then
-      raise EDAIAccessDenied.CreateFmt('Inhaltsfilter dürfen nicht über Verknüpfungen oder Reparse-Punkte lesen: %s', [LCurrent]);
-    LParent := TPath.GetDirectoryName(LCurrent);
-    if (LParent = '') or TDAIOTA.SameFile(LCurrent, LParent) then
-      Break;
-    LCurrent := LParent;
-  end;
+  // Existing targets and the nearest parent of unsaved editor buffers are checked.
+  DAIRequireWorkspacePath(APath, DAIFollowDirectoryLinks);
 end;
 
 function DirectoryFilterWordCharacter(const AContent: string; APosition: Integer): Boolean;
@@ -384,9 +330,10 @@ begin
   Result := False;
 end;
 
-function ContentFilterFiles(const ADirectory, APattern: string; const ARecursive: Boolean; const AFilenameRegex: TDAIRegex): TArray<string>;
+function SafeDirectoryFiles(const ADirectory, APattern: string; const ARecursive: Boolean; const AFilenameRegex: TDAIRegex): TArray<string>;
 var
-  LDirectory, LFileName: string;
+  LDirectory, LFileName, LKey: string;
+  LVisited: TDictionary<string, Byte>;
   LFiles: TList<string>;
   LFindResult: Integer;
   LSearch: TSearchRec;
@@ -394,12 +341,17 @@ var
 begin
   LFiles := TList<string>.Create;
   LStack := TStack<string>.Create;
+  LVisited := TDictionary<string, Byte>.Create(TIStringComparer.Ordinal);
   try
     LStack.Push(ADirectory);
     while LStack.Count > 0 do
     begin
       LDirectory := LStack.Pop;
-      RequireNoReparseReadPath(LDirectory);
+      RequireReadablePath(LDirectory);
+      LKey := DAIDirectoryKey(LDirectory);
+      if LVisited.ContainsKey(LKey) then
+        Continue;
+      LVisited.Add(LKey, 0);
       LFindResult := FindFirst(IncludeTrailingPathDelimiter(LDirectory) + '*', faAnyFile, LSearch);
       if LFindResult <> 0 then
       begin
@@ -440,6 +392,7 @@ begin
     end;
     Result := LFiles.ToArray;
   finally
+    LVisited.Free;
     LStack.Free;
     LFiles.Free;
   end;
@@ -455,7 +408,7 @@ var
 begin
   if not FileAllowedForRead(AFileName) then
     raise EDAIAccessDenied.CreateFmt('Lesezugriff außerhalb des Workspace und freigegebener Referenzpfade: %s', [AFileName]);
-  RequireNoReparseReadPath(AFileName);
+  RequireReadablePath(AFileName);
   LSourceEditor := TDAIOTA.FindSourceEditor(AFileName);
   LHasBuffer := Assigned(LSourceEditor) or TDAIOTA.IsFileLoadedInIDE(AFileName) or TDAIOTA.IsFormLoadedForFile(AFileName);
   if LHasBuffer then
@@ -499,8 +452,6 @@ var
   LFiles: TArray<string>;
   LLimit: Integer;
   LPattern: string;
-  LPredicate: TDirectory.TFilterPredicate;
-  LSearchOption: TSearchOption;
 begin
   LPattern := Trim(ASearchPattern);
   if LPattern = '' then
@@ -513,11 +464,6 @@ begin
     raise EArgumentException.Create('content_query darf höchstens 256 Zeichen ohne NUL oder Zeilenumbrüche enthalten.');
   if AContentUseRegex and (AContentQuery = '') then
     raise EArgumentException.Create('content_use_regex=true erfordert eine nicht leere content_query.');
-
-  if ARecursive then
-    LSearchOption := TSearchOption.soAllDirectories
-  else
-    LSearchOption := TSearchOption.soTopDirectoryOnly;
 
   LLimit := AMaximumCount;
   if LLimit <= 0 then
@@ -536,19 +482,7 @@ begin
       raise EDirectoryNotFoundException.CreateFmt('Verzeichnis nicht gefunden: %s', [LDirectory]);
     if not DirectoryAllowedForRead(LDirectory) then
       raise EDAIAccessDenied.Create('Das Verzeichnis gehört weder zum Workspace noch zu einem freigegebenen Referenzpfad.');
-    if AContentQuery <> '' then
-      LFiles := ContentFilterFiles(LDirectory, LPattern, ARecursive, LFilenameRegex)
-    else if Assigned(LFilenameRegex) then
-    begin
-      LPredicate :=
-        function(const Path: string; const SearchRec: TSearchRec): Boolean
-        begin
-          Result := LFilenameRegex.IsMatch(SearchRec.Name);
-        end;
-      LFiles := TDirectory.GetFiles(LDirectory, LPattern, LSearchOption, LPredicate);
-    end
-    else
-      LFiles := TDirectory.GetFiles(LDirectory, LPattern, LSearchOption);
+    LFiles := SafeDirectoryFiles(LDirectory, LPattern, ARecursive, LFilenameRegex);
     TArray.Sort<string>(LFiles);
     Result := TJSONArray.Create;
     try
@@ -646,7 +580,7 @@ begin
   Result := TDAIProjectSummaryService.Projects;
 end;
 
-class function TDAIFileService.ReadFile(const AFileName: string; const AMaximumCharacters: Integer; const AInterfacesOnly: Boolean): TJSONObject;
+function ReadScopedFile(const AFileName: string; const AMaximumCharacters: Integer; const AInterfacesOnly, AAllowPrompt: Boolean; const AApprovedPath: string): TJSONObject;
 var
   LContent: string;
   LFileName: string;
@@ -659,9 +593,14 @@ var
   LTruncated: Boolean;
   LViewLength: Integer;
 begin
-  LFileName := TDAISettings.Instance.ExpandPath(AFileName);
-  if not FileAllowedForRead(LFileName) then
-    raise EDAIAccessDenied.Create('Lesezugriff ist nur auf Workspace- und freigegebene Referenzdateien erlaubt.');
+  LFileName := AFileName;
+  if not FileAllowedForRead(LFileName) and not TDAIOTA.SameFile(LFileName, AApprovedPath) then
+  begin
+    if not AAllowPrompt then
+      raise EDAIAccessDenied.Create('Lesezugriff ist nur auf Workspace- und freigegebene Referenzdateien erlaubt.');
+    TDAIOTA.RequireExternalFile(LFileName, False);
+  end;
+  RequireReadablePath(LFileName);
 
   LContent := ReadCompleteText(LFileName, LFromEditor, LFormat, LFromDesigner);
   LOriginalLength := Length(LContent);
@@ -724,6 +663,11 @@ begin
   finally
     LStream.Free;
   end;
+end;
+
+class function TDAIFileService.ReadFile(const AFileName: string; const AMaximumCharacters: Integer; const AInterfacesOnly, AAllowPrompt: Boolean): TJSONObject;
+begin
+  Result := ReadScopedFile(TDAISettings.Instance.ExpandPath(AFileName), AMaximumCharacters, AInterfacesOnly, AAllowPrompt, '');
 end;
 
 class function TDAIFileService.ReadIndexFiles(const AFileNames: TArray<string>; const AMaximumBytes: Integer): TArray<TDAIIndexFileText>;
@@ -801,7 +745,7 @@ begin
       try
         if LFiles[LIndex].Source = 'disk' then
         begin
-          RequireNoReparseReadPath(LFiles[LIndex].FileName);
+          RequireReadablePath(LFiles[LIndex].FileName);
           LFiles[LIndex].Content := TDAITextEncoding.ReadFile(LFiles[LIndex].FileName, LFormat, AMaximumBytes);
         end
         else
@@ -885,6 +829,35 @@ begin
   end;
 end;
 
+class function TDAIFileService.CreatesProjectFile(const APath: string): Boolean;
+begin
+  Result := DAIIsProjectFile(APath) and not TFile.Exists(APath) and not TDAIOTA.IsFileLoadedInIDE(APath);
+end;
+
+function ApproveWriteTarget(const AFileName: string; const ASave: Boolean): string;
+begin
+  Result := '';
+  DAIRequireToolFile(AFileName);
+  if TDAIOTA.IsReadOnlyReferenceFile(AFileName) then
+    raise EDAIAccessDenied.Create('Delphi-Sourcen, Demos, GetIt-Pakete und zusätzliche Referenzverzeichnisse sind schreibgeschützt.');
+  // A new project or group file is governed by the global creation rules
+  // even when a member's directory extension would otherwise include it.
+  if ASave and TDAIFileService.CreatesProjectFile(AFileName) then
+  begin
+    TDAIOTA.RequireNewProjectFile(AFileName);
+    Exit(AFileName);
+  end;
+  if TDAIOTA.IsWorkspaceFile(AFileName) then
+    Exit;
+  if not ASave then
+    raise EDAIAccessDenied.Create('Außerhalb des Arbeitsbereichs ist kein zulässiger IDE-Puffer geöffnet.');
+  TDAIOTA.RequireExternalFile(AFileName, True);
+  Result := AFileName;
+end;
+
+function WriteScopedFile(const AFileName, AContent, AExpectedSha256: string; const ASave: Boolean; out AUsedEditorBuffer: Boolean;
+  const AApprovedPath: string): TJSONObject; forward;
+
 class function TDAIFileService.EditFile(const AFileName, AExpectedSha256: string; const AEdits: TJSONValue; const ASave: Boolean; out AUsedEditorBuffer: Boolean): TJSONObject;
 type
   TTextEdit = record
@@ -894,7 +867,7 @@ type
 var
   LArray: TJSONArray;
   LBuilder: TStringBuilder;
-  LContent, LFileName, LHash, LOldText: string;
+  LContent, LFileName, LHash, LOldText, LApprovedPath: string;
   LEdit: TTextEdit;
   LEdits: TArray<TTextEdit>;
   LIndex, LNextPosition: Integer;
@@ -913,8 +886,11 @@ begin
   LArray := TJSONArray(AEdits);
   if (LArray.Count = 0) or (LArray.Count > 1000) then
     raise EArgumentException.Create('edits muss zwischen 1 und 1000 Einträge enthalten.');
+  // Check before reading the snapshot, including unsaved editor buffers.
+  LFileName := TDAISettings.Instance.ExpandPath(AFileName);
+  LApprovedPath := ApproveWriteTarget(LFileName, ASave);
   // Every match refers to this one complete snapshot, never to a previous replacement.
-  LSnapshot := ReadFile(AFileName, 0, False);
+  LSnapshot := ReadScopedFile(LFileName, 0, False, False, LApprovedPath);
   try
     LContent := LSnapshot.GetValue<string>('content');
     LFileName := LSnapshot.GetValue<string>('file');
@@ -975,7 +951,7 @@ begin
     end;
     LBuilder.Append(Copy(LContent, LNextPosition, MaxInt));
     // WriteFile repeats the conflict check and retains all editor, designer, format and workspace guards.
-    Result := WriteFile(LFileName, LBuilder.ToString, LHash, ASave, AUsedEditorBuffer);
+    Result := WriteScopedFile(LFileName, LBuilder.ToString, LHash, ASave, AUsedEditorBuffer, LApprovedPath);
   finally
     LBuilder.Free;
   end;
@@ -984,6 +960,16 @@ end;
 
 class function TDAIFileService.WriteFile(const AFileName: string; const AContent: string; const AExpectedSha256: string; const ASave: Boolean; out AUsedEditorBuffer: Boolean):
   TJSONObject;
+var
+  LFileName, LApprovedPath: string;
+begin
+  AUsedEditorBuffer := False;
+  LFileName := TDAISettings.Instance.ExpandPath(AFileName);
+  LApprovedPath := ApproveWriteTarget(LFileName, ASave);
+  Result := WriteScopedFile(LFileName, AContent, AExpectedSha256, ASave, AUsedEditorBuffer, LApprovedPath);
+end;
+
+function WriteScopedFile(const AFileName, AContent, AExpectedSha256: string; const ASave: Boolean; out AUsedEditorBuffer: Boolean; const AApprovedPath: string): TJSONObject;
 var
   LActionServices: IOTAActionServices;
   LActualContent: string;
@@ -1011,9 +997,8 @@ begin
   LIndentationNormalized := False;
   LOriginalEncoding := '';
   LOriginalLineEnding := '';
-  LFileName := TDAISettings.Instance.ExpandPath(AFileName);
-  RequireNoPermissionPolicyWrite(LFileName);
-  TDAIOTA.RequireNoReparseWritePath(LFileName);
+  LFileName := AFileName;
+  DAIRequireToolFile(LFileName);
   if SameText(TPath.GetExtension(LFileName), '.dpr') or SameText(TPath.GetExtension(LFileName), '.dpk') then
     LProjectSidecar := ChangeFileExt(LFileName, '.dproj')
   else if SameText(TPath.GetExtension(LFileName), '.dproj') then
@@ -1028,7 +1013,7 @@ begin
 
   if TDAIOTA.IsReadOnlyReferenceFile(LFileName) then
     raise EDAIAccessDenied.Create('Delphi-Sourcen, Demos, GetIt-Pakete und zusätzliche Referenzverzeichnisse sind schreibgeschützt.');
-  if not TDAIOTA.IsWorkspaceFile(LFileName) then
+  if not TDAIOTA.IsWorkspaceFile(LFileName) and not TDAIOTA.SameFile(LFileName, AApprovedPath) then
     raise EDAIAccessDenied.Create('Schreibzugriff ist nur innerhalb geöffneter Workspaces erlaubt.');
 
   RequireNoLoadedProjectModelWrite(LFileName);
@@ -1052,6 +1037,10 @@ begin
   TDAIOTA.RunOnMainThread(
     procedure
     begin
+      TDAIOTA.RequireNoReparseWritePath(LFileName);
+      if TDAIOTA.IsReadOnlyReferenceFile(LFileName) or
+        (not TDAIOTA.SameFile(LFileName, AApprovedPath) and not TDAIOTA.IsWorkspaceFile(LFileName)) then
+        raise EDAIAccessDenied.Create('Der Schreibbereich hat sich seit der Prüfung geändert.');
       RequireNoLoadedProjectModelWrite(LFileName);
       LSourceEditor := TDAIOTA.FindSourceEditor(LFileName);
       LPreparedContent := PreparePascalIndentation(LFileName, AContent, LSourceEditor);

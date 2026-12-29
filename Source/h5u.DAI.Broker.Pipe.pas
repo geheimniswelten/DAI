@@ -121,6 +121,23 @@ begin
     raise EDAIBrokerPipe.Create('Cannot determine the Windows logon identity for the DAI broker pipe.');
 end;
 
+function IsRunningBrokerImage(const AName: string): Boolean;
+const
+  CBackup = CBrokerExecutable + '.deleted';
+var
+  LNumber: string;
+  LValue: Integer;
+begin
+  // QueryFullProcessImageName reports the new name after an in-use EXE
+  // was moved. Only the exact backup names of this build are valid peers.
+  if SameText(AName, CBrokerExecutable) or SameText(AName, CBackup) then
+    Exit(True);
+  if not AName.StartsWith(CBackup, True) then
+    Exit(False);
+  LNumber := Copy(AName, Length(CBackup) + 1, MaxInt);
+  Result := TryStrToInt(LNumber, LValue) and (LValue >= 2) and (IntToStr(LValue) = LNumber);
+end;
+
 function IsBrokerProcess(AProcess: THandle): Boolean;
 var
   LPath: string;
@@ -131,7 +148,7 @@ begin
   if not QueryFullProcessImageNameW(AProcess, 0, PWideChar(LPath), LLength) then
     Exit(False);
   SetLength(LPath, LLength);
-  Result := SameText(ExtractFileName(LPath), CBrokerExecutable);
+  Result := IsRunningBrokerImage(ExtractFileName(LPath));
 end;
 
 function VerifiedProcess(AProcessId: DWORD; const AIdentity: TLogonIdentity; ARequireBrokerImage: Boolean): Boolean;

@@ -20,6 +20,7 @@ type
     ProjectKeys: TArray<string>;
     PreparationMs: Int64;
     PreparationTruncated: Boolean;
+    AdditionalDirectory: Boolean;
   end;
 
   TDAISourceSearchService = class sealed
@@ -139,7 +140,7 @@ begin
     for LProject in LSelected do
     begin
       LKey := TDAIOTA.ProjectFileName(LProject);
-      AddPath(LRoots, TPath.GetDirectoryName(LKey));
+      AddPath(LRoots, TDAIOTA.ProjectRoot(LKey));
       LSelectedKeys.AddOrSetValue(LKey, True);
     end;
     if ((Result.Scope = 'group') or (Result.Scope = 'all')) and (AProject = '') then
@@ -152,9 +153,9 @@ begin
           if Assigned(LGroup) then
             LGroupFile := LGroup.FileName;
         end);
-      if LGroupFile <> '' then
+      if TDAIOTA.ProjectRoot(LGroupFile) <> '' then
       begin
-        AddPath(LRoots, TPath.GetDirectoryName(LGroupFile));
+        AddPath(LRoots, TDAIOTA.ProjectRoot(LGroupFile));
         LExplicit.AddOrSetValue(TDAIOTA.NormalizeFileName(LGroupFile), True);
       end;
     end;
@@ -165,8 +166,11 @@ begin
     if Trim(ADirectory) <> '' then
     begin
       Result.Directory := TDAISettings.Instance.ExpandPath(ADirectory);
-      if not InsideRoots(Result.Directory, LRoots) then
-        raise EArgumentException.Create('directory liegt nicht innerhalb der ausgewählten Projekt- oder Referenzpfade.');
+      // A root grant expands only an explicit directory search. Ordinary
+      // project searches must not start scanning every shared source tree.
+      Result.AdditionalDirectory := not InsideRoots(Result.Directory, LRoots);
+      if Result.AdditionalDirectory and ((Result.Scope = 'references') or not TDAIOTA.IsGrantedDirectory(Result.Directory)) then
+        raise EArgumentException.Create('directory gehört nicht zu den ausgewählten oder freigegebenen Verzeichnissen.');
       LRoots.Clear;
       AddPath(LRoots, Result.Directory);
     end;
@@ -209,7 +213,7 @@ begin
         Break;
       end;
       LKey := TDAIOTA.ProjectFileName(LProject);
-      LMatches := LSelectedKeys.ContainsKey(LKey) and ((Result.Directory = '') or
+      LMatches := LSelectedKeys.ContainsKey(LKey) and (Result.AdditionalDirectory or (Result.Directory = '') or
         TDAIOTA.SameFile(Result.Directory, TPath.GetDirectoryName(LKey)) or
         TDAIOTA.IsPathWithin(Result.Directory, TPath.GetDirectoryName(LKey)));
       if LCache.TryGetValue(LKey, LFiles) then
@@ -350,6 +354,8 @@ begin
   LFileSet := TDictionary<string, Boolean>.Create(TIStringComparer.Ordinal);
   LSnapshots := TDictionary<string, TDAISourceSnapshot>.Create(TIStringComparer.Ordinal);
   try
+    if APlan.AdditionalDirectory and not TDAIOTA.IsGrantedDirectory(APlan.Directory) then
+      raise EInvalidOperation.Create('Die Verzeichnisfreigabe wurde während der Suche geändert.');
     for LRoot in APlan.Roots do
       AddPath(LRoots, LRoot);
     for LFile in APlan.ExplicitFiles do

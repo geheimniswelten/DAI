@@ -51,6 +51,7 @@ $argumentInteger = Extract-One '(?<body>function ArgumentInteger\(.*?\r\nend;\r\
 $fileRead = Extract-One "(?<body>  if SameText\(AName, 'file_read'\) or SameText\(AName, 'reference_file_read'\) then\r\n.*?)(?=  if SameText\(AName, 'code_insight_status'\) then)" 'file_read branch'
 $fileWrite = Extract-One "(?<body>  if SameText\(AName, 'file_write'\) then\r\n.*?)(?=  if SameText\(AName, 'file_edit'\) then)" 'file_write branch'
 $fileEdit = Extract-One "(?<body>  if SameText\(AName, 'file_edit'\) then\r\n.*?)(?=  if SameText\(AName, 'project_create'\) then)" 'file_edit branch'
+$fileOpen = Extract-One "(?<body>  if SameText\(AName, 'file_open'\) or SameText\(AName, 'file_activate'\) then\r\n.*?)(?=  if SameText\(AName, 'editor_tab_close'\) then)" 'file_open and file_activate branch'
 $projectCreate = Extract-One "(?<body>  if SameText\(AName, 'project_create'\) then\r\n.*?)(?=  if SameText\(AName, 'project_open'\) then)" 'project_create branch'
 $projectOpen = Extract-One "(?<body>  if SameText\(AName, 'project_open'\) then\r\n.*?)(?=  if SameText\(AName, 'project_save'\) then)" 'project_open branch'
 $header = @'
@@ -72,7 +73,7 @@ function DispatchProjectMutation(const AName: string; const AArguments: TJSONObj
 implementation
 
 uses System.IOUtils, System.SysUtils, ToolsAPI, h5u.DAI.OTA.Files, h5u.DAI.OTA.Helpers, h5u.DAI.OTA.Projects, h5u.DAI.OTA.ProjectOpen,
-  h5u.DAI.MCP.Catalog, h5u.DAI.OTA.EditorContext, h5u.DAI.Permissions.Manager, h5u.DAI.Settings;
+  h5u.DAI.MCP.Catalog, h5u.DAI.OTA.EditorContext, h5u.DAI.Permissions.FileGuard, h5u.DAI.Permissions.Manager, h5u.DAI.Settings;
 
 class function TDAIMCPTools.ListTools: TJSONArray;
 begin
@@ -91,6 +92,7 @@ function DispatchProjectMutation(const AName: string; const AArguments: TJSONObj
 var
   LContext: TDAIRequestContext;
   LFileName: string;
+  LLine, LColumn: Integer;
   LUsedEditorBuffer: Boolean;
   LEditorOptions: TDAIEditorContextOptions;
   LEditorAccessCheck: TDAIEditorContextCheck;
@@ -102,7 +104,7 @@ begin
 '@
 $wrapper += $crlf + $dispatchContext
 $footer = @'
-  raise EArgumentException.Create('This isolated fixture only exposes editor_context, file_read, file_write, file_edit, project_create and project_open.');
+  raise EArgumentException.Create('This isolated fixture only exposes editor_context, file_read, file_write, file_edit, file_open, file_activate, project_create and project_open.');
 end;
 
 end.
@@ -113,9 +115,9 @@ $generated = ($header -replace '\r?\n', $crlf) + $crlf + $crlf +
     $cursorContext + $crlf + $strictInteger + $crlf + $editorOptions + $crlf +
     'function NeedsProjectContext(const AName: string; const AArguments: TJSONObject): Boolean;' + $crlf +
     'begin Result := TDAIMCPTools.NeedsProjectContext(AName, AArguments); end;' + $crlf + ($wrapper -replace '\r?\n', $crlf) + $crlf +
-    $editorBranch + $fileRead + $fileWrite + $fileEdit + $projectCreate + $projectOpen + ($footer -replace '\r?\n', $crlf) + $crlf
+    $editorBranch + $fileRead + $fileWrite + $fileEdit + $fileOpen + $projectCreate + $projectOpen + ($footer -replace '\r?\n', $crlf) + $crlf
 foreach ($region in @($argumentString, $strictArgumentString, $requiredArgumentString, $strictArgumentBoolean, $argumentBoolean, $validator, $requirePermission, $resolver,
-        $cursorContext, $strictInteger, $editorOptions, $editorBranch, $readPermission, $argumentInteger, $fileRead, $fileWrite, $fileEdit, $projectCreate, $projectOpen)) {
+        $cursorContext, $strictInteger, $editorOptions, $editorBranch, $readPermission, $argumentInteger, $fileRead, $fileWrite, $fileEdit, $fileOpen, $projectCreate, $projectOpen)) {
     if (-not $generated.Contains($region)) {
         throw 'Extracted production logic must remain byte-for-byte unchanged.'
     }

@@ -22,6 +22,7 @@ type
     DeniedCategory: TDAIPermissionCategory;
     Requests: TArray<TPermissionRequest>;
     OnAuthorize: TProc;
+    class var OpenGroupKey: string;
     class function Instance: TDAIPermissionManager; static;
     procedure Reset;
     function Authorize(const ACategory: TDAIPermissionCategory; const AOperation, AResource: string;
@@ -41,6 +42,7 @@ end;
 
 procedure TDAIPermissionManager.Reset;
 begin
+  OpenGroupKey := '';
   ReadAllowed := True;
   EditAllowed := True;
   DeniedProject := '';

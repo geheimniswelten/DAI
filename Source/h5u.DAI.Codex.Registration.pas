@@ -24,7 +24,7 @@ type
     class function BuildSkillContent: string; static;
     class function BuildClientConfig(const AServerName, ALauncherServerName, ARegistryRoot, AToken: string; const ALauncherArguments: TArray<string>): string; static;
     class function BridgeFileName: string; static;
-    class function BridgeVersionProblem: string; static;
+    class function BridgeVersionProblem(const ADetectedVersion: string = ''): string; static;
     class function HostIDEExecutable: string; static;
     class function IDEProfileFromCommandLine(const ACommandLine: string): string; static;
     class function LauncherArguments(const ABrokerRegistry: Boolean = False): TArray<string>; static;
@@ -523,8 +523,15 @@ begin
   Result := TPath.Combine(TPath.GetDirectoryName(GetModuleName(FindHInstance(@BuildCodexBlock))), 'DAI.McpBridge.exe');
 end;
 
-class function TDAICodexRegistration.BridgeVersionProblem: string;
+class function TDAICodexRegistration.BridgeVersionProblem(const ADetectedVersion: string): string;
 begin
+  if (ADetectedVersion <> '') and (ADetectedVersion <> CDAIVersion) then
+    Exit(Format(DAIText(
+      'DAI.McpBridge.exe hat Version %s, das geladene Package hat Version %s. Beide gemeinsam bauen oder installieren und Codex erneut registrieren.',
+      'DAI.McpBridge.exe is version %s. The loaded package is version %s. Build or install both together and register Codex again.',
+      'DAI.McpBridge.exe est en version %s et le paquet chargé en version %s. Compiler ou installer les deux ensemble, puis réinscrire Codex.',
+      'DAI.McpBridge.exe はバージョン %s、読み込まれたパッケージは %s です。両方を一緒にビルドまたはインストールし、Codex を再登録してください。'),
+      [ADetectedVersion, CDAIVersion]));
   Result := Format(DAIText(
     'Die eingetragene DAI.McpBridge.exe fehlt oder ihre Versionskennung passt nicht zum geladenen DAI (%s). ' +
       'Package und Bridge gemeinsam bauen oder installieren.',
@@ -757,7 +764,7 @@ begin
     ManagedBlockEnd + sLineBreak;
 end;
 
-function CompatibleManagedBridgeCommand(const ALine: string; out ABridgeNeedsUpdate: Boolean): Boolean;
+function CompatibleManagedBridgeCommand(const ALine: string; out ABridgeNeedsUpdate: Boolean; out ABridgeVersion: string): Boolean;
 const
   CPrefix = 'command = ';
 var
@@ -766,6 +773,7 @@ var
 begin
   Result := False;
   ABridgeNeedsUpdate := False;
+  ABridgeVersion := '';
   if not ALine.StartsWith(CPrefix) then
     Exit;
   LQuoted := Copy(ALine, Length(CPrefix) + 1, MaxInt);
@@ -775,7 +783,7 @@ begin
       Exit;
     if TomlQuotedString(LJson.Value) <> LQuoted then
       Exit;
-    Result := DAIBridgeVersionMatches(LJson.Value);
+    Result := DAIBridgeVersionMatches(LJson.Value, ABridgeVersion);
     ABridgeNeedsUpdate := not Result;
   finally
     LJson.Free;
@@ -815,7 +823,7 @@ begin
   end;
 end;
 
-function ManagedCodexConfigCurrent(const AConfig, AWithoutManaged, AManagedConfig: string; const AFirstPosition: Integer; out ABridgeNeedsUpdate: Boolean): Boolean;
+function ManagedCodexConfigCurrent(const AConfig, AWithoutManaged, AManagedConfig: string; const AFirstPosition: Integer; out ABridgeNeedsUpdate: Boolean; out ABridgeVersion: string): Boolean;
 var
   LActual, LExpected: TStringList;
   LExpectedLine, LLauncherHeader, LRebuilt: string;
@@ -825,6 +833,7 @@ var
 begin
   Result := False;
   ABridgeNeedsUpdate := False;
+  ABridgeVersion := '';
   // Confirm exactly one intact owned block even if a TOML writer changed the line endings.
   LRebuilt := AWithoutManaged;
   Insert(ManagedBlockBegin + sLineBreak + AManagedConfig + ManagedBlockEnd + sLineBreak, LRebuilt, AFirstPosition);
@@ -850,7 +859,7 @@ begin
         LInLauncher := True;
       if LExpectedLine.StartsWith('command = ') then
       begin
-        if not CompatibleManagedBridgeCommand(LActual[LIndex], ABridgeNeedsUpdate) then
+        if not CompatibleManagedBridgeCommand(LActual[LIndex], ABridgeNeedsUpdate, ABridgeVersion) then
           Exit;
       end
       else if LInLauncher and TDAISettings.Instance.UseSharedConnectionSettings and LExpectedLine.StartsWith('args = ') then
@@ -1082,7 +1091,7 @@ begin
     - Mit `content_query` Dateilisten zusätzlich nach Inhalt filtern; `content_use_regex: true` aktiviert RegEx und braucht eine Abfrage.
     - `search_pattern`, Dateinamen-RegEx und Inhalt müssen alle passen. `case_sensitive`/`whole_word` steuern auch den Inhaltsfilter.
     - Inhaltsfilter prüfen den vollständigen aktuellen Editor-/Designer- bzw. Dateiinhalt, einschließlich Pascal-Implementierung.
-    - Unlesbare, binäre, über 16 MiB große oder über Reparsepfade erreichbare Inhalte melden Fehler mit Dateipfad.
+    - Unlesbare, binäre, über 16 MiB große oder durch die Pfadprüfung gesperrte Inhalte melden Fehler mit Dateipfad.
     - RegEx suchen Teiltreffer; Dateinamen mit `^`/`$` verankern. In JSON jeden Backslash verdoppeln, etwa `"filename_regex":"\\.pas$"`.
     - Für zeilenübergreifende Inhalts-RegEx `(?m)` für Zeilenanker und `(?s)` für `.` einschließlich Zeilenumbrüchen verwenden.
     %s
@@ -1364,7 +1373,7 @@ begin
     '- Mit `content_query` Dateilisten zusätzlich nach Inhalt filtern; `content_use_regex: true` aktiviert RegEx und braucht eine Abfrage.' + sLineBreak +
     '- `search_pattern`, Dateinamen-RegEx und Inhalt müssen alle passen. `case_sensitive`/`whole_word` steuern auch den Inhaltsfilter.' + sLineBreak +
     '- Inhaltsfilter prüfen den vollständigen aktuellen Editor-/Designer- bzw. Dateiinhalt, einschließlich Pascal-Implementierung.' + sLineBreak +
-    '- Unlesbare, binäre, über 16 MiB große oder über Reparsepfade erreichbare Inhalte melden Fehler mit Dateipfad.' + sLineBreak +
+    '- Unlesbare, binäre, über 16 MiB große oder durch die Pfadprüfung gesperrte Inhalte melden Fehler mit Dateipfad.' + sLineBreak +
     '- RegEx suchen Teiltreffer; Dateinamen mit `^`/`$` verankern. In JSON jeden Backslash verdoppeln, etwa `"filename_regex":"\\.pas$"`.' + sLineBreak +
     '- Für zeilenübergreifende Inhalts-RegEx `(?m)` für Zeilenanker und `(?s)` für `.` einschließlich Zeilenumbrüchen verwenden.' + sLineBreak +
     '%s' + sLineBreak +
@@ -1529,14 +1538,14 @@ var
   LOriginalConfig: string;
   LOriginalSkill: string;
   LSkillExists: Boolean;
-  LBridgeFileName: string;
+  LBridgeFileName, LBridgeVersion: string;
 begin
   try
     LBridgeFileName := BridgeFileName;
     if not TFile.Exists(LBridgeFileName) then
       raise EInvalidOperation.Create('DAI.McpBridge.exe fehlt neben dem DAI-Package; den Launcher zuerst bauen bzw. installieren.');
-    if not DAIBridgeVersionMatches(LBridgeFileName) then
-      raise EDAICodexBridgeVersionMismatch.Create(BridgeVersionProblem);
+    if not DAIBridgeVersionMatches(LBridgeFileName, LBridgeVersion) then
+      raise EDAICodexBridgeVersionMismatch.Create(BridgeVersionProblem(LBridgeVersion));
     TDAISettings.Instance.Save;
     LConfigFileName := CodexConfigFileName;
     LConfigExists := TFile.Exists(LConfigFileName);
@@ -1603,6 +1612,7 @@ var
   LLauncherRegistered: Boolean;
   LNeedsUpdate: Boolean;
   LBridgeNeedsUpdate: Boolean;
+  LBridgeVersion: string;
   LFirstManagedPosition: Integer;
 begin
   TDAISettings.Instance.RefreshConnectionSettings;
@@ -1630,6 +1640,7 @@ begin
   LLauncherRegistered := False;
   LNeedsUpdate := False;
   LBridgeNeedsUpdate := False;
+  LBridgeVersion := '';
   try
     LWithoutManaged := RemoveManagedBlock(LConfig, LFirstManagedPosition);
     LRegistered := LWithoutManaged <> LConfig;
@@ -1638,7 +1649,7 @@ begin
       // Inspect only the active scope's removed owned block; other scopes or unmarked entries cannot look owned.
       LManagedConfig := ManagedCodexConfig(LConfig);
       LLauncherRegistered := HasDaiConfigSection(LManagedConfig, LauncherServerName);
-      LNeedsUpdate := not ManagedCodexConfigCurrent(LConfig, LWithoutManaged, LManagedConfig, LFirstManagedPosition, LBridgeNeedsUpdate);
+      LNeedsUpdate := not ManagedCodexConfigCurrent(LConfig, LWithoutManaged, LManagedConfig, LFirstManagedPosition, LBridgeNeedsUpdate, LBridgeVersion);
     end;
   except
     on E: EInvalidOperation do
@@ -1653,6 +1664,8 @@ begin
   Result.AddPair('launcher_entry_registered', TJSONBool.Create(LLauncherRegistered));
   Result.AddPair('needs_update', TJSONBool.Create(LNeedsUpdate));
   Result.AddPair('bridge_needs_update', TJSONBool.Create(LBridgeNeedsUpdate));
+  if LBridgeVersion <> '' then
+    Result.AddPair('registered_bridge_version', LBridgeVersion);
   Result.AddPair('bridge_path', BridgeFileName);
   Result.AddPair('bridge_exists', TJSONBool.Create(TFile.Exists(BridgeFileName)));
   Result.AddPair('transport', 'stdio');

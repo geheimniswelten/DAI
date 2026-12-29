@@ -40,9 +40,13 @@ type
     class function IsPathWithin(const AFileName: string; const ARootDirectory: string): Boolean; static;
     class function IsReadOnlyReferenceFile(const AFileName: string): Boolean; static;
     class function IsAlwaysReadableReference(const AFileName: string): Boolean; static;
+    class procedure RequireNewProjectFile(const AFileName: string); static;
+    class procedure RequireExternalFile(const AFileName: string; const AWrite: Boolean); static;
     class procedure RequireNoReparseWritePath(const APath: string); static;
     class function IsWorkspaceFile(const AFileName: string): Boolean; static;
     class function WorkspaceRoots: TArray<string>; static;
+    class function IsGrantedDirectory(const ADirectory: string): Boolean; static;
+    class function ProjectRoot(const AProjectFile: string): string; static;
   end;
 
 implementation
@@ -53,6 +57,9 @@ uses
   System.SysUtils,
   Winapi.Windows,
   h5u.DAI.OTA.LoadedFiles,
+  h5u.DAI.OTA.Permissions,
+  h5u.DAI.Permissions.Workspace,
+  h5u.DAI.Permissions.FileGuard,
   h5u.DAI.Settings,
   h5u.DAI.Text.Changes,
   h5u.DAI.Text.Encoding,
@@ -681,12 +688,19 @@ end;
 
 class function TDAIOTA.IsReadOnlyReferenceFile(const AFileName: string): Boolean;
 var
-  LRoot: string;
+  LRoot, LTarget: string;
 begin
   Result := False;
   for LRoot in TDAISettings.Instance.ReadOnlyRootDirectories do
     if IsPathWithin(AFileName, LRoot) then
       Exit(True);
+  if DAIFollowDirectoryLinks then
+  begin
+    LTarget := DAIResolvedWorkspacePath(AFileName);
+    for LRoot in TDAISettings.Instance.ReadOnlyRootDirectories do
+      if (LRoot <> '') and (IsPathWithin(LTarget, LRoot) or (TDirectory.Exists(LRoot) and IsPathWithin(LTarget, DAIResolvedWorkspacePath(LRoot)))) then
+        Exit(True);
+  end;
 end;
 
 class function TDAIOTA.IsAlwaysReadableReference(const AFileName: string): Boolean;
@@ -706,34 +720,22 @@ begin
   Result := False;
 end;
 
-class procedure TDAIOTA.RequireNoReparseWritePath(const APath: string);
-var
-  LAttributes, LError: DWORD;
-  LCurrent, LParent: string;
+class procedure TDAIOTA.RequireNewProjectFile(const AFileName: string);
 begin
-  if Trim(APath) = '' then
-    Exit;
-  LCurrent := NormalizeFileName(APath);
-  while LCurrent <> '' do
-  begin
-    LAttributes := GetFileAttributesW(PWideChar(LCurrent));
-    if LAttributes <> INVALID_FILE_ATTRIBUTES then
-    begin
-      if (LAttributes and FILE_ATTRIBUTE_REPARSE_POINT) <> 0 then
-        raise EDAIAccessDenied.CreateFmt('Schreibzugriffe über Verknüpfungen oder Reparse-Punkte sind nicht zulässig: %s', [LCurrent]);
-    end
-    else
-    begin
-      LError := GetLastError;
-      if (LError <> ERROR_FILE_NOT_FOUND) and (LError <> ERROR_PATH_NOT_FOUND) then
-        raise EDAIAccessDenied.CreateFmt('Der Schreibpfad konnte nicht sicher geprüft werden (Windows-Fehler %d): %s', [LError, LCurrent]);
-    end;
-    // Nonexistent children still require checking every existing ancestor, including a junction above them.
-    LParent := TPath.GetDirectoryName(LCurrent);
-    if SameText(LParent, LCurrent) then
-      Break;
-    LCurrent := LParent;
-  end;
+  TDAIOTAPermissions.RequireProjectLocation(eaNewProjectFile, AFileName);
+end;
+
+class procedure TDAIOTA.RequireExternalFile(const AFileName: string; const AWrite: Boolean);
+begin
+  if AWrite then
+    TDAIOTAPermissions.RequireExternal(eaWrite, AFileName)
+  else
+    TDAIOTAPermissions.RequireExternal(eaRead, AFileName);
+end;
+
+class procedure TDAIOTA.RequireNoReparseWritePath(const APath: string);
+begin
+  DAIRequireToolFile(APath);
 end;
 
 class function TDAIOTA.IsWorkspaceFile(const AFileName: string): Boolean;
@@ -1138,37 +1140,55 @@ begin
   end;
 end;
 
+class function TDAIOTA.ProjectRoot(const AProjectFile: string): string;
+begin
+  Result := TDAIWorkspace.ProjectRoot(AProjectFile);
+end;
+
+class function TDAIOTA.IsGrantedDirectory(const ADirectory: string): Boolean;
+var
+  LOwner, LDirectory: string;
+begin
+  LDirectory := IncludeTrailingPathDelimiter(ADirectory);
+  if TDAIWorkspace.Contains('', LDirectory) then
+    Exit(True);
+  LOwner := TDAIOTAPermissions.CurrentOwner;
+  Result := (LOwner <> '') and TDAIWorkspace.Contains(LOwner, LDirectory);
+end;
+
 class function TDAIOTA.WorkspaceRoots: TArray<string>;
 var
-  LGroup: IOTAProjectGroup;
-  LGroupFileName: string;
-  LList: TList<string>;
-  LProject: IOTAProject;
-  LRoot: string;
+  LOwner, LRoot: string;
+  LList: TStringList;
 begin
-  LList := TList<string>.Create;
+  LList := TStringList.Create;
   try
-    LGroup := MainProjectGroup;
-    LGroupFileName := '';
+    LList.Sorted := True;
+    LList.CaseSensitive := False;
+    LList.Duplicates := dupIgnore;
+    // A project in a saved group contributes its own directory, never its
+    // individual extensions. Changing the active project must not change grants.
+    LOwner := TDAIOTAPermissions.CurrentOwner;
+    for LRoot in TDAIWorkspace.Roots('') do
+      LList.Add(LRoot);
+    if LOwner <> '' then
+      for LRoot in TDAIWorkspace.Roots(LOwner) do
+        LList.Add(LRoot);
     RunOnMainThread(
       procedure
+      var
+        LMember: IOTAProject;
+        LDirectory: string;
       begin
-        if Assigned(LGroup) then
-          LGroupFileName := LGroup.FileName;
+        for LMember in Projects do
+        begin
+          // Do not turn implicit names into grants for the IDE working directory.
+          LDirectory := TDAIWorkspace.ProjectRoot(LMember.FileName);
+          if LDirectory <> '' then
+            LList.Add(LDirectory);
+        end;
       end);
-    if LGroupFileName <> '' then
-    begin
-      LRoot := NormalizeFileName(TPath.GetDirectoryName(LGroupFileName));
-      if LRoot <> '' then
-        LList.Add(LRoot);
-    end;
-    for LProject in Projects do
-    begin
-      LRoot := NormalizeFileName(TPath.GetDirectoryName(ProjectFileName(LProject)));
-      if (LRoot <> '') and not LList.Contains(LRoot) then
-        LList.Add(LRoot);
-    end;
-    Result := LList.ToArray;
+    Result := LList.ToStringArray;
   finally
     LList.Free;
   end;

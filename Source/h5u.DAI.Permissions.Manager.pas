@@ -33,6 +33,7 @@ type
     destructor Destroy; override;
     class destructor Finalize;
     class function ChangeVersion: Integer; static;
+    class function OpenGroupKey: string; static;
     class function Instance: TDAIPermissionManager; static;
     function Authorize(const ACategory: TDAIPermissionCategory; const AOperation: string; const AResource: string; const AContext: TDAIRequestContext): Boolean;
     function GetEffectiveLevel(const ACategory: TDAIPermissionCategory; const AContext: TDAIRequestContext): TDAIPermissionLevel;
@@ -53,8 +54,10 @@ uses
   System.SyncObjs,
   Winapi.Windows,
   h5u.DAI.Log,
+  h5u.DAI.OTA.Permissions,
   h5u.DAI.Permissions.Dialog,
-  h5u.DAI.Permissions.Store;
+  h5u.DAI.Permissions.Store,
+  h5u.DAI.Permissions.Workspace;
 
 function NormalizeKeyPart(const AValue: string): string;
 begin
@@ -217,32 +220,38 @@ end;
 
 function TDAIPermissionManager.Authorize(const ACategory: TDAIPermissionCategory; const AOperation: string; const AResource: string; const AContext: TDAIRequestContext): Boolean;
 var
+  LScope: TDAIRequestContext;
   LDecision: TDAIPermissionPromptResult;
   LDecisionContext: TDAIRequestContext;
   LLevel: TDAIPermissionLevel;
 begin
   if ACategory = pcReferenceRead then
     Exit(True);
+  // Resolve OTA state before taking the manager lock. ProjectKey remains the
+  // actual target in the tool layer, only permissions use the group identity.
+  LScope := AContext;
+  if not DAIPermissionCategoryIsGlobal(ACategory) and (LScope.ProjectKey <> '') then
+    LScope.ProjectKey := TDAIOTAPermissions.Owner(LScope.ProjectKey);
   System.TMonitor.Enter(FLock);
   try
-    LLevel := EffectiveLevelUnlocked(ACategory, AContext);
+    LLevel := EffectiveLevelUnlocked(ACategory, LScope);
     if LLevel = plNever then
       Exit(False);
-    if ConsumeAccessCounter(FOneShotDenials, ACategory, AContext) then
+    if ConsumeAccessCounter(FOneShotDenials, ACategory, LScope) then
     begin
       TInterlocked.Increment(FChangeVersion);
       TDAILog.Access(DAIPermissionCategoryName(ACategory) + ' verweigert: ' + AOperation);
       Exit(False);
     end;
 
-    if ConsumeAccessCounter(FOneShotAllows, ACategory, AContext) then
+    if ConsumeAccessCounter(FOneShotAllows, ACategory, LScope) then
     begin
       TInterlocked.Increment(FChangeVersion);
       TDAILog.Access(DAIPermissionCategoryName(ACategory) + ' einmalig erlaubt: ' + AOperation);
       Exit(True);
     end;
 
-    LLevel := EffectiveLevelUnlocked(ACategory, AContext);
+    LLevel := EffectiveLevelUnlocked(ACategory, LScope);
     case LLevel of
       plNever:
         Exit(False);
@@ -255,30 +264,43 @@ begin
   end;
 
   if GetCurrentThreadId = MainThreadID then
-    LDecision := TDAIPermissionDialog.Ask(ACategory, AOperation, AResource, AContext)
+    LDecision := TDAIPermissionDialog.Ask(ACategory, AOperation, AResource, LScope)
   else
     TThread.Synchronize(nil,
       procedure
       begin
-        LDecision := TDAIPermissionDialog.Ask(ACategory, AOperation, AResource, AContext);
+        LDecision := TDAIPermissionDialog.Ask(ACategory, AOperation, AResource, LScope);
       end);
 
+  if not DAIPermissionCategoryIsGlobal(ACategory) and (AContext.ProjectKey <> '') then
+  begin
+    if DAIIsGroupFile(AContext.ProjectKey) then
+    begin
+      if not SameText(LScope.ProjectKey, TDAIOTAPermissions.CurrentOwner) then
+        Exit(False);
+    end
+    else if not SameText(LScope.ProjectKey, TDAIOTAPermissions.Owner(AContext.ProjectKey)) then
+      Exit(False);
+  end;
   System.TMonitor.Enter(FLock);
   try
-    LDecisionContext := AContext;
+    LDecisionContext := LScope;
     if LDecision.ApplyGlobally or DAIPermissionCategoryIsGlobal(ACategory) then
       LDecisionContext.ProjectKey := '';
     ApplyDecisionUnlocked(ACategory, LDecision.Level, LDecisionContext, True);
-    if (LDecisionContext.ProjectKey = '') and (Trim(AContext.ProjectKey) <> '') and not DAIPermissionCategoryIsGlobal(ACategory) then
+    if (LDecisionContext.ProjectKey = '') and (Trim(LScope.ProjectKey) <> '') and not DAIPermissionCategoryIsGlobal(ACategory) then
     begin
-      TDAIPermissionStore.RemoveProjectLevel(ACategory, AContext.ProjectKey);
-      ClearRuntimeCategoryUnlocked(ACategory, AContext.ProjectKey);
+      TDAIPermissionStore.RemoveProjectLevel(ACategory, LScope.ProjectKey);
+      ClearRuntimeCategoryUnlocked(ACategory, LScope.ProjectKey);
     end;
     TInterlocked.Increment(FChangeVersion);
   finally
     System.TMonitor.Exit(FLock);
   end;
 
+  if DAIIsGroupFile(LScope.ProjectKey) and not DAIPermissionCategoryIsGlobal(ACategory) and
+    ((LDecision.Level in [plAlways, plNever, plAsk]) or LDecision.ApplyGlobally) then
+    TDAIOTAPermissions.ReviewChanges(LScope.ProjectKey);
   Result := LDecision.Level in [plOnce, plSession, plAlways];
   TDAILog.Access(DAIPermissionCategoryName(ACategory) + ': ' + DAIPermissionLevelName(LDecision.Level) + ' – ' + AOperation);
 end;
@@ -299,9 +321,21 @@ end;
 procedure TDAIPermissionManager.ClearProjectSession(const AProjectFileName: string);
 var
   LKey: string;
-  LNormalizedProject: string;
+  LNormalizedProject, LLinkedGroup: string;
   LRemoveKeys: TList<string>;
 begin
+  // A standalone project can have used its first group's session key. Keep it
+  // only while that same saved group remains open. Never enter the OTA under FLock.
+  if DAIIsProjectFile(AProjectFileName) and not DAIIsGroupFile(AProjectFileName) then
+    try
+      LLinkedGroup := TDAIWorkspace.FirstGroup(AProjectFileName);
+      if DAIIsGroupFile(LLinkedGroup) and not SameText(LLinkedGroup, OpenGroupKey) then
+        ClearProjectSession(LLinkedGroup);
+    except
+      // An unavailable IDE or profile at shutdown cannot prolong temporary grants.
+      ClearAllSessions;
+      Exit;
+    end;
   LNormalizedProject := NormalizeKeyPart(AProjectFileName);
   LRemoveKeys := TList<string>.Create;
   try
@@ -409,10 +443,15 @@ begin
 end;
 
 function TDAIPermissionManager.GetEffectiveLevel(const ACategory: TDAIPermissionCategory; const AContext: TDAIRequestContext): TDAIPermissionLevel;
+var
+  LScope: TDAIRequestContext;
 begin
+  LScope := AContext;
+  if not DAIPermissionCategoryIsGlobal(ACategory) and (LScope.ProjectKey <> '') then
+    LScope.ProjectKey := TDAIOTAPermissions.Owner(LScope.ProjectKey);
   System.TMonitor.Enter(FLock);
   try
-    Result := EffectiveLevelUnlocked(ACategory, AContext);
+    Result := EffectiveLevelUnlocked(ACategory, LScope);
   finally
     System.TMonitor.Exit(FLock);
   end;
@@ -495,6 +534,11 @@ begin
   finally
     System.TMonitor.Exit(FLock);
   end;
+end;
+
+class function TDAIPermissionManager.OpenGroupKey: string;
+begin
+  Result := TDAIOTAPermissions.OpenGroup;
 end;
 
 class function TDAIPermissionManager.ChangeVersion: Integer;

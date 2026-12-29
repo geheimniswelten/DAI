@@ -20,6 +20,9 @@ type
     class var TestProjects: TArray<IOTAProject>;
     class var TestActiveProject: IOTAProject;
     class var TestGroup: IOTAProjectGroup;
+    class var GrantedDirectory: string;
+    class function IsGrantedDirectory(const ADirectory: string): Boolean; static;
+    class function ProjectRoot(const AProjectFile: string): string; static;
     class var TestBuffers: TDictionary<string, TTestBuffer>;
     class var TestProjectReadDelayMs: Cardinal;
     class var TestReadCount: Integer;
@@ -47,6 +50,16 @@ implementation
 uses
   System.Generics.Defaults,
   System.IOUtils;
+
+class function TDAIOTA.IsGrantedDirectory(const ADirectory: string): Boolean;
+begin
+  Result := (GrantedDirectory <> '') and SameFile(GrantedDirectory, ADirectory);
+end;
+
+class function TDAIOTA.ProjectRoot(const AProjectFile: string): string;
+begin
+  Result := TPath.GetDirectoryName(AProjectFile);
+end;
 
 class constructor TDAIOTA.Initialize;
 begin

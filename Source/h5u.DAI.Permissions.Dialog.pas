@@ -15,6 +15,9 @@ type
 
   TDAIPermissionDialog = class sealed
   public
+    class function ConfirmBuild(const ATitle, ADetails: string): Boolean; static;
+    class function ConfirmExternal(const AAction: TDAIExternalAction; const AFileName, AOtherFiles: string): Boolean; static;
+    class function ReviewGroup(const AProject, AGroup, APrevious: string): TDAIGroupDecision; static;
     class function Ask(const ACategory: TDAIPermissionCategory; const AOperation: string; const AResource: string; const AContext: TDAIRequestContext):
       TDAIPermissionPromptResult; static;
     class function SelectForOptions(const ACategory: TDAIPermissionCategory; const AContext: TDAIRequestContext; const ACurrentLevel: TDAIPermissionLevel;
@@ -29,6 +32,8 @@ uses
   Vcl.Dialogs,
   Vcl.Forms,
   Winapi.Windows,
+  System.Classes,
+  ToolsAPI,
   h5u.DAI.Windows.Inspection,
   h5u.DAI.Localization;
 
@@ -752,6 +757,8 @@ begin
       'Permission scope: global',
       'Portée de l’autorisation : globale',
       'アクセス許可の範囲: グローバル')
+  else if DAIIsGroupFile(AContext.ProjectKey) then
+    Result := Result + sLineBreak + sLineBreak + DAIText('Projektgruppe: ', 'Project group: ', 'Groupe de projets : ', 'プロジェクトグループ: ') + AContext.ProjectKey
   else
     Result := Result + sLineBreak + sLineBreak + DAIText(
       'Projekt: ',
@@ -770,6 +777,8 @@ begin
       'Global default for projects without an override.',
       'Valeur globale par défaut pour les projets sans règle spécifique.',
       '個別設定のないプロジェクトに適用するグローバル既定値です。')
+  else if DAIIsGroupFile(AContext.ProjectKey) then
+    Result := Result + DAIText('Projektgruppe: ', 'Project group: ', 'Groupe de projets : ', 'プロジェクトグループ: ') + AContext.ProjectKey
   else
     Result := Result + DAIText(
       'Aktuelles Projekt: ',
@@ -830,23 +839,24 @@ begin
       end
       else
       begin
-        LDialog.Title := DAIText(
-          'Berechtigung festlegen – aktuelles Projekt',
-          'Set permission – current project',
-          'Définir l’autorisation – projet actuel',
-          'アクセス許可の設定 – 現在のプロジェクト');
+        if DAIIsGroupFile(AContext.ProjectKey) then
+          LDialog.Title := DAIText('Berechtigung festlegen – Projektgruppe', 'Set permission – project group',
+            'Définir l’autorisation – groupe de projets', 'アクセス許可の設定 – プロジェクトグループ')
+        else
+          LDialog.Title := DAIText('Berechtigung festlegen – aktuelles Projekt', 'Set permission – current project',
+            'Définir l’autorisation – projet actuel', 'アクセス許可の設定 – 現在のプロジェクト');
         LScopeText := DAIText(
-          'im gewählten Projekt- oder globalen Bereich',
-          'in the selected project or global scope',
-          'dans la portée projet ou globale choisie',
-          '選択したプロジェクトまたはグローバル範囲で');
+          'im gewählten Bereich',
+          'in the selected scope',
+          'dans la portée choisie',
+          '選択した範囲で');
         LSessionCaption := DAIText(
           'Für diese Session',
           'For this session',
           'Pour cette session',
           'このセッションのみ');
         LSessionHint := DAIText(
-          'Für alle KI-Chats im gewählten Projekt- oder globalen Bereich bis zum Zurücksetzen oder zum Schließen der IDE zulassen.',
+          'Für alle KI-Chats im gewählten Bereich bis zum Zurücksetzen oder zum Schließen der IDE zulassen.',
           'Allow for all AI chats in the selected scope until permissions are reset or the IDE is closed.',
           'Autoriser pour toutes les conversations IA dans la portée choisie jusqu’à la réinitialisation des droits ou la fermeture de l’EDI.',
           '許可をリセットするか IDE を閉じるまで、選択した範囲のすべての AI チャットに許可します。') +
@@ -882,12 +892,12 @@ begin
       else
       begin
         LScopeText := DAIText(
-          'im gewählten Projekt- oder globalen Bereich',
-          'in the selected project or global scope',
-          'dans la portée projet ou globale choisie',
-          '選択したプロジェクトまたはグローバル範囲で');
+          'im gewählten Bereich',
+          'in the selected scope',
+          'dans la portée choisie',
+          '選択した範囲で');
         LSessionHint := DAIText(
-          'Für diesen KI-Chat im gewählten Projekt- oder globalen Bereich bis zum Zurücksetzen oder zum Schließen der IDE zulassen.',
+          'Für diesen KI-Chat im gewählten Bereich bis zum Zurücksetzen oder zum Schließen der IDE zulassen.',
           'Allow for this AI chat in the selected scope until permissions are reset or the IDE is closed.',
           'Autoriser pour cette conversation IA dans la portée choisie jusqu’à la réinitialisation des droits ou la fermeture de l’EDI.',
           '許可をリセットするか IDE を閉じるまで、選択した範囲でこの AI チャットに許可します。') +
@@ -910,10 +920,10 @@ begin
         '選択内容をグローバルに適用');
       LDialog.Text := LDialog.Text + sLineBreak + sLineBreak +
         DAIText(
-          'Ohne Häkchen gilt die Auswahl für dieses Projekt. Global setzt dessen eigene Festlegung auf Default zurück.',
-          'Without the check mark, the selection applies to this project. A global selection resets its project override to Default.',
-          'Sans coche, le choix s’applique à ce projet. Un choix global rétablit sa règle spécifique sur Default.',
-          'チェックしない場合はこのプロジェクトに適用します。グローバルに適用すると、プロジェクトの個別設定は Default に戻ります。');
+          'Ohne Häkchen gilt die Auswahl für den oben genannten Bereich. Bei globaler Auswahl wird dessen eigene Festlegung auf Default zurückgesetzt.',
+          'Without the check mark, the selection applies to the scope shown above. A global selection resets its override to Default.',
+          'Sans coche, le choix s’applique à la portée indiquée. Un choix global rétablit sa règle spécifique par défaut.',
+          'チェックしない場合は上記の範囲に適用します。グローバルに適用すると、個別設定は既定に戻ります。');
     end;
 
     AddCommandButton(
@@ -1071,6 +1081,160 @@ begin
     finally
       LObserver.Free;
     end;
+  end;
+end;
+
+class function TDAIPermissionDialog.ConfirmBuild(const ATitle, ADetails: string): Boolean;
+var
+  LDialog: TTaskDialog;
+  LObserver: TPermissionWindowObserver;
+begin
+  Result := False;
+  if not Assigned(BorlandIDEServices) or (GetCurrentThreadID <> MainThreadID) then
+    Exit;
+  LObserver := TPermissionWindowObserver.Create;
+  try
+    LDialog := TTaskDialog.Create(nil);
+    try
+      LDialog.Caption := 'DAI';
+      LDialog.OnDialogCreated := LObserver.DialogCreated;
+      LDialog.OnDialogDestroyed := LObserver.DialogDestroyed;
+      LDialog.MainIcon := tdiShield;
+      LDialog.CommonButtons := [];
+      LDialog.Flags := [tfAllowDialogCancellation, tfUseCommandLinks, tfExpandedByDefault];
+      LDialog.Title := ATitle;
+      LDialog.Text := DAIText('Build-Befehle können Programme mit Ihren Windows-Rechten ausführen. Bitte die Angaben vor der Freigabe prüfen.',
+        'Build commands can run programs with your Windows permissions. Review the details before allowing this request.',
+        'Les commandes de compilation peuvent exécuter des programmes avec vos droits Windows. Vérifiez les détails avant de les autoriser.',
+        'ビルドコマンドは現在の Windows 権限でプログラムを実行できます。許可する前に詳細を確認してください。');
+      LDialog.ExpandedText := ADetails;
+      AddCommandButton(LDialog, DAIText('Ablehnen', 'Deny', 'Refuser', '拒否'), '', mrDAIDeny, True);
+      AddCommandButton(LDialog, DAIText('Einmal erlauben', 'Allow once', 'Autoriser une fois', '今回のみ許可'), '', mrDAIOnce);
+      Result := LDialog.Execute and (LDialog.ModalResult = mrDAIOnce);
+    finally
+      LDialog.Free;
+    end;
+  finally
+    LObserver.Free;
+  end;
+end;
+
+class function TDAIPermissionDialog.ConfirmExternal(const AAction: TDAIExternalAction; const AFileName, AOtherFiles: string): Boolean;
+var
+  LDialog: TTaskDialog;
+  LObserver: TPermissionWindowObserver;
+  LAction, LEffect: string;
+begin
+  Result := False;
+  case AAction of
+    eaRead: LAction := DAIText('Datei lesen', 'Read file', 'Lire le fichier', 'ファイルの読み取り');
+    eaWrite: LAction := DAIText('Datei ändern oder anlegen', 'Edit or create file', 'Modifier ou créer le fichier', 'ファイルの変更または作成');
+    eaUnit: LAction := DAIText('Unit erstellen', 'Create unit', 'Créer une unité', 'ユニットの作成');
+    eaForm: LAction := DAIText('Unit und Formular erstellen', 'Create unit and form', 'Créer une unité et une fiche', 'ユニットとフォームの作成');
+    eaNewProjectFile: LAction := DAIText('Projekt- oder Gruppendatei erstellen', 'Create project or group file',
+      'Créer un fichier de projet ou de groupe', 'プロジェクトまたはグループファイルの作成');
+    eaNewProject: LAction := DAIText('Projekt erstellen', 'Create project', 'Créer le projet', 'プロジェクトの作成');
+    eaOpenProject: LAction := DAIText('Projekt öffnen', 'Open project', 'Ouvrir le projet', 'プロジェクトを開く');
+    eaOpenGroup: LAction := DAIText('Projektgruppe öffnen', 'Open project group', 'Ouvrir le groupe de projets', 'プロジェクトグループを開く');
+  else
+    Exit;
+  end;
+  if AAction in [eaNewProject, eaOpenProject, eaOpenGroup] then
+    LEffect := DAIText(
+      'Während das Projekt geöffnet ist, gehören seine Verzeichnisse und die seiner Gruppenprojekte zum Arbeitsbereich. Die globale Freigabeliste bleibt unverändert.',
+      'While open, its folders and those of group members join the workspace. The global list remains unchanged.',
+      'Les dossiers du projet et des autres projets du groupe rejoignent l’espace de travail pendant l’ouverture. La liste globale reste inchangée.',
+      '開いている間、プロジェクトとグループ内の各プロジェクトのフォルダーが作業範囲に入ります。グローバル一覧は変更されません。')
+  else if AAction in [eaUnit, eaForm] then
+    LEffect := DAIText(
+      'Die neuen Dateien werden Projektmitglieder. Für den übrigen Ordner wird keine Freigabe erteilt.',
+      'The new files will join the project. This grants no access to the rest of the folder.',
+      'Les nouveaux fichiers rejoignent le projet. Le reste du dossier reste inaccessible.',
+      '新しいファイルをプロジェクトに追加します。フォルダー全体の許可は付与されません。')
+  else
+    LEffect := DAIText('Nur für diesen Aufruf. Es wird kein Verzeichnis freigegeben.',
+      'For this request only. No directory permission will be added.',
+      'Uniquement pour cette demande. Aucun répertoire ne sera autorisé.', 'この要求に限ります。フォルダーの許可は追加されません。');
+  LObserver := TPermissionWindowObserver.Create;
+  try
+    LDialog := TTaskDialog.Create(nil);
+    try
+      LDialog.Caption := 'DAI';
+      LDialog.OnDialogCreated := LObserver.DialogCreated;
+      LDialog.OnDialogDestroyed := LObserver.DialogDestroyed;
+      LDialog.MainIcon := tdiShield;
+      LDialog.CommonButtons := [];
+      LDialog.Flags := [tfAllowDialogCancellation, tfUseCommandLinks];
+      LDialog.Title := DAIText('Zugriff außerhalb der freigegebenen Verzeichnisse', 'Access outside allowed directories',
+        'Accès en dehors des répertoires autorisés', '許可されたフォルダー以外へのアクセス');
+      LDialog.Text := LAction + sLineBreak + AFileName + sLineBreak + sLineBreak + LEffect;
+      if AOtherFiles <> '' then
+      begin
+        LDialog.Text := LDialog.Text + sLineBreak + DAIText('Weitere Ziele oder ungeklärte Gruppenverweise unter „Details“.',
+          'See details for other targets or unresolved group references.', 'Autres cibles ou références non résolues dans les détails.',
+          'その他の対象または未解決の参照は詳細をご覧ください。');
+        LDialog.ExpandedText := AOtherFiles;
+      end;
+      AddCommandButton(LDialog, DAIText('Ablehnen', 'Deny', 'Refuser', '拒否'), '', mrDAIDeny, True);
+      AddCommandButton(LDialog, DAIText('Einmal erlauben', 'Allow once', 'Autoriser une fois', '今回のみ許可'), '', mrDAIOnce);
+      Result := LDialog.Execute and (LDialog.ModalResult = mrDAIOnce);
+    finally
+      LDialog.Free;
+    end;
+  finally
+    LObserver.Free;
+  end;
+end;
+
+class function TDAIPermissionDialog.ReviewGroup(const AProject, AGroup, APrevious: string): TDAIGroupDecision;
+var
+  LDialog: TTaskDialog;
+  LObserver: TPermissionWindowObserver;
+begin
+  Result := gdKeep;
+  LObserver := TPermissionWindowObserver.Create;
+  try
+    LDialog := TTaskDialog.Create(nil);
+    try
+      LDialog.Caption := 'DAI';
+      LDialog.OnDialogCreated := LObserver.DialogCreated;
+      LDialog.OnDialogDestroyed := LObserver.DialogDestroyed;
+      LDialog.MainIcon := tdiShield;
+      LDialog.CommonButtons := [];
+      LDialog.Flags := [tfAllowDialogCancellation, tfUseCommandLinks];
+      if APrevious = '' then
+        LDialog.Title := DAIText('Dieses Projekt hat eigene Berechtigungen', 'This project has its own permissions',
+          'Ce projet a ses propres autorisations', 'このプロジェクトには独自の権限があります')
+      else
+        LDialog.Title := DAIText('Die bisherige Gruppenzuordnung ist nicht mehr gültig', 'The previous group link is no longer valid',
+          'Le lien vers le groupe précédent est devenu invalide', '以前のグループへのリンクは無効です');
+      LDialog.Text := DAIText('Projekt', 'Project', 'Projet', 'プロジェクト') + sLineBreak + AProject + sLineBreak + sLineBreak;
+      if APrevious <> '' then
+        LDialog.Text := LDialog.Text + DAIText('Bisherige Gruppe', 'Previous group', 'Groupe précédent', '以前のグループ') +
+          sLineBreak + APrevious + sLineBreak + sLineBreak;
+      LDialog.Text := LDialog.Text + DAIText('Projektgruppe', 'Project group', 'Groupe de projets', 'プロジェクトグループ') + sLineBreak + AGroup;
+      AddCommandButton(LDialog, DAIText('Diesmal beibehalten', 'Keep this time', 'Conserver cette fois', '今回は保持'),
+        DAIText('Bei der nächsten Änderung erneut fragen.', 'Ask again on the next change.', 'Redemander à la prochaine modification.',
+          '次の変更時に再度確認します。'), mrDAIDeny, True);
+      AddCommandButton(LDialog, DAIText('Gruppenrechte auch beim Einzelstart nutzen', 'Use group permissions when opened separately',
+        'Utiliser les autorisations du groupe à l’ouverture individuelle', '単独で開く場合もグループ権限を使用'),
+        DAIText('Eigene Rechte und Verzeichnisfreigaben durch den Verweis auf diese Gruppe ersetzen.',
+          'Replace this project’s permissions and directory grants with a link to this group.',
+          'Remplacer les autorisations du projet et ses dossiers autorisés par un lien vers ce groupe.',
+          '個別の権限とフォルダー許可をこのグループへのリンクで置き換えます。'), mrDAIAlways);
+      AddCommandButton(LDialog, DAIText('Beibehalten und nicht mehr fragen', 'Keep and stop asking', 'Conserver et ne plus demander', '保持して今後確認しない'),
+        DAIText('Diese Prüfung für das Projekt und diese Gruppe dauerhaft überspringen.', 'Skip this check for this project and group.',
+          'Ignorer cette vérification pour ce projet et ce groupe.', 'このプロジェクトとグループでは今後この確認をしません。'), mrDAINever);
+      if LDialog.Execute then
+        case LDialog.ModalResult of
+          mrDAIAlways: Result := gdFollow;
+          mrDAINever: Result := gdIgnore;
+        end;
+    finally
+      LDialog.Free;
+    end;
+  finally
+    LObserver.Free;
   end;
 end;
 

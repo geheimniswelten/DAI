@@ -42,6 +42,8 @@ uses
   h5u.DAI.Localization,
   h5u.DAI.Log,
   h5u.DAI.OTA.Helpers,
+  h5u.DAI.OTA.Permissions,
+  h5u.DAI.Types,
   h5u.DAI.Permissions.Manager,
   h5u.DAI.Runtime,
   h5u.DAI.Settings,
@@ -148,6 +150,8 @@ type
     FPermissionChecked: Boolean;
     FPermissionVersion: Integer;
     FPermissionProjectKey: string;
+    FPermissionInput: string;
+    FPermissionCheckedAt: UInt64;
     FIDEPermissionSummary: string;
     FProjectPermissionSummary: string;
     procedure LeaveCallback;
@@ -1568,14 +1572,19 @@ begin
   if FShuttingDown or IDEMenuTracking then
     Exit;
   LVersion := TDAIPermissionManager.ChangeVersion;
-  LProjectKey := TDAIOTA.ActiveProjectFileName;
-  if FPermissionChecked and (FPermissionVersion = LVersion) and SameText(FPermissionProjectKey, LProjectKey) then
+  LProjectKey := TDAIOTAPermissions.OpenGroup;
+  if LProjectKey = '' then
+    LProjectKey := TDAIOTA.ActiveProjectFileName;
+  if FPermissionChecked and (FPermissionVersion = LVersion) and SameText(FPermissionInput, LProjectKey) and (GetTickCount64 - FPermissionCheckedAt < 15000) then
     Exit;
   FPermissionChecked := True;
+  FPermissionCheckedAt := GetTickCount64;
   FPermissionVersion := LVersion;
-  FPermissionProjectKey := LProjectKey;
-  // Project policies are read only after permission or project changes.
+  FPermissionInput := LProjectKey;
+  // Cache only the display. Authorizations always check the current membership.
   try
+    LProjectKey := TDAIOTAPermissions.Owner(LProjectKey);
+    FPermissionProjectKey := LProjectKey;
     FIDEPermissionSummary := TDAIPermissionManager.Instance.GetAccessSummary('', True);
     FProjectPermissionSummary := TDAIPermissionManager.Instance.GetAccessSummary(LProjectKey, False);
   except
@@ -1595,7 +1604,7 @@ var
   LImage: Integer;
   LAccessAgeMs: UInt64;
   LAccessShown: Boolean;
-  LIDEPermissions, LProjectPermissions: string;
+  LIDEPermissions, LProjectPermissions, LScopeCaption: string;
   LPort: Integer;
 begin
   if not Assigned(FAction) or IDEMenuTracking then
@@ -1603,6 +1612,10 @@ begin
   UpdatePermissionStatus;
   LIDEPermissions := PermissionSummaryCaption(FIDEPermissionSummary);
   LProjectPermissions := PermissionSummaryCaption(FProjectPermissionSummary);
+  if DAIIsGroupFile(FPermissionProjectKey) then
+    LScopeCaption := DAIText('Projektgruppe : ', 'Project group : ', 'Groupe de projets : ', 'プロジェクトグループ : ')
+  else
+    LScopeCaption := DAIText('Projekt : ', 'Project : ', 'Projet : ', 'プロジェクト : ');
   LActive := TDAIRuntime.ServerActive;
   LAccessShown := False;
   LError := TDAIRuntime.LastServerError;
@@ -1716,7 +1729,7 @@ begin
       'DAI %s: サーバーの状態を変更中です。'), [CDAIVersion]);
   end;
   LHint := LHint + sLineBreak + 'IDE : ' + LIDEPermissions + sLineBreak +
-    DAIText('Projekt : ', 'Project : ', 'Projet : ', 'プロジェクト : ') + LProjectPermissions;
+    LScopeCaption + LProjectPermissions;
   if FAction.Caption <> LCaption then
     FAction.Caption := LCaption;
   if FAction.Hint <> LHint then
@@ -1735,7 +1748,7 @@ begin
   end;
   if Assigned(FIDEPermissionItem) and (FIDEPermissionItem.Caption <> 'IDE : ' + LIDEPermissions) then
     FIDEPermissionItem.Caption := 'IDE : ' + LIDEPermissions;
-  LCaption := DAIText('Projekt : ', 'Project : ', 'Projet : ', 'プロジェクト : ') + LProjectPermissions;
+  LCaption := LScopeCaption + LProjectPermissions;
   if Assigned(FProjectPermissionItem) and (FProjectPermissionItem.Caption <> LCaption) then
     FProjectPermissionItem.Caption := LCaption;
 end;
@@ -1755,6 +1768,8 @@ begin
       EnsureInstalled;
       if not FShuttingDown then
       begin
+        if (Application.ModalLevel = 0) and not FBusy then
+          TDAIOTAPermissions.ObserveGroup;
         UpdateRegistrationStatus;
         UpdateStatus;
       end;

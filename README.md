@@ -137,7 +137,7 @@ laufen; Status erneut prüfen. Auch ohne Token funktionieren die lokalen Prozess
 Manueller Aufruf (der Client kommuniziert anschließend über STDIN/STDOUT):
 
 ```text
-DAI.McpBridge.exe --launcher --url http://127.0.0.1:7331/mcp --ide "C:\Program Files (x86)\Embarcadero\Studio\37.0\bin\bds.exe" --dai-version 1.2.43
+DAI.McpBridge.exe --launcher --url http://127.0.0.1:7331/mcp --ide "C:\Program Files (x86)\Embarcadero\Studio\37.0\bin\bds.exe" --dai-version 1.2.44
 ```
 
 Alle automatisch registrierten Starthelfer und die Angaben für die manuelle Registrierung enthalten mit `--dai-version` die DAI-Version der registrierenden IDE.
@@ -359,7 +359,7 @@ Jede Suche warnt deshalb vor möglichen späteren oder ungespeicherten Änderung
 Ändert sich die Projektzuordnung einer Gruppe, erhält der vorhandene Index den Zustand `outdated` mit `requires_update: true`.
 Suchen und SQL-Abfragen verlangen dann eine ausdrückliche Aktualisierung; Daten entfernter Projekte werden nicht weiter zurückgegeben.
 
-Projekt-/Gruppenindizes verwenden die Leserechte aller betroffenen Projekte, Aufbau und Löschen zusätzlich deren Schreibrechte.
+Projekt- und Gruppenindizes erfordern Leserechte, Aufbau und Löschen zusätzlich Schreibrechte. In einer gespeicherten Gruppe gelten die Rechte der Gruppe für alle Mitglieder.
 Delphi-/GetIt-Indizes sind frei lesbare Referenzen; Änderungen an diesen gemeinsamen DAI-Caches benötigen globale IDE-/DAI-Änderungsrechte.
 Die Statusübersicht und der OTA-KI-Providerstatus bleiben frei lesbare Metadaten.
 Projekt-/Gruppen-Auftragsstatus über MCP enthält Fehlerzahlen, aber keine Dateilisten oder Fehlertexte aus dem Projekt.
@@ -414,7 +414,7 @@ Eine solche Grafik soll ohne zusätzliche installierte Komponenten wie TChart au
 
 Die Optionen zeigen sechs Funktionsgruppen. Fünf davon sind einstellbar:
 
-| Gruppe | Global | Pro Projekt |
+| Gruppe | Global | Pro Projekt oder Projektgruppe |
 | --- | --- | --- |
 | Delphi-/GetIt-Referenzen und IDE-Informationen lesen | Immer erlaubt, deaktiviertes Auswahlfeld | – |
 | IDE-/DAI-Einstellungen ändern, einschließlich Clientregistrierung und IDE-Steuerung | Einstellbar | – |
@@ -426,7 +426,9 @@ Die Optionen zeigen sechs Funktionsgruppen. Fünf davon sind einstellbar:
 Die erste Zeile umfasst Delphi-Sourcen, ToolsAPI, Samples und GetIt sowie IDE-Optionsnamen und Status-/Projektübersichten.
 Zusätzliche schreibgeschützte Verzeichnisse haben die globale Checkbox **Lesen immer erlaubt** (standardmäßig aus).
 Ohne diese Freigabe gilt dort das Leserecht des zugeordneten bzw. aktuellen Projekts. Alle Referenzverzeichnisse bleiben schreibgeschützt.
-Geöffnete Dateien dürfen die Projektrechte verwenden, auch außerhalb des Projektordners. Referenzfreigaben werden beim Lesen zuerst geprüft; Referenzen bleiben schreibgeschützt.
+Bereits in Delphi geladene Dateien dürfen die Projektrechte verwenden, auch außerhalb des Projektordners. `file_open` und `file_activate`
+können weitere Dateien nur aus dem Arbeitsbereich oder den freigegebenen Referenzen öffnen. Referenzen bleiben schreibgeschützt.
+Die Prüfung gilt auch bei Angabe von Zeile und Spalte.
 
 Projektoptionen verwenden dieselben Rechte wie Projektdateien. Ein neues Projekt erstellen oder öffnen verwendet die globalen Projektschreibrechte.
 Als geladen gelten auch Projektgruppe und Projekte ohne Editor-Tab, einschließlich GROUPPROJ/BDSGROUP/BPG, DPROJ und tatsächlichem DPR/DPK
@@ -437,22 +439,85 @@ Festplatte auszuweichen. Geladene Projekt-/Gruppenmodelle dürfen über `file_wr
 verwenden `project_options_read`, `project_option_set` und `project_option_remove`. DPR/DPK lassen sich bei Bedarf mit `file_open` anzeigen.
 Nur nachweislich geschlossene Dateien werden bei `save: true` auf dem Datenträger geändert; der geladene Zustand wird direkt vor dem Schreiben
 erneut im IDE-Thread geprüft. Ein korrektes `expected_sha256` erlaubt kein Umgehen des geladenen IDE-Zustands.
-Diese Wahl des Schreibwegs verändert die benötigte Berechtigung nicht. DAI-Berechtigungsdateien selbst sind über `file_write` schreibgeschützt, damit Projektschreibrechte keine zusätzlichen Freigaben erzeugen.
-Unbekannte Werkzeugargumente werden vor der Projektzuordnung zurückgewiesen. Compiler-Direktaufrufe verwenden globale Kompilierrechte.
+Diese Wahl des Schreibwegs verändert die benötigte Berechtigung nicht.
+
+`file_open`, `file_activate`, `file_write` und `file_edit` sperren die Berechtigungsdateien aller Projekte und die bekannten
+KI-Clientkonfigurationen unabhängig davon, ob die Datei bereits in der IDE geöffnet ist oder zu einer DAI-Registrierung gehört.
+Das betrifft unter anderem `*.dai.permissions.json`, die Client-Verzeichnisse `.codex`, `.claude`, `.gemini`, `.lmstudio` und `.openclaw`,
+MCP-Konfigurationen wie `.mcp.json` und die von DAI berücksichtigten abweichenden Registrierungspfade.
+DAI prüft auch den aufgelösten Dateinamen. Alternative Datenströme, symbolische Links auf einzelne Dateien und Dateien mit mehreren Hardlinks bleiben gesperrt.
+Die normalen Leserechte bleiben bestehen. Die getrennten Registrierungsfunktionen benötigen weiterhin die globale Berechtigung für IDE-Änderungen.
+
+Unbekannte Werkzeugargumente werden vor der Projektzuordnung zurückgewiesen. Compiler-Direktaufrufe erfordern globale Kompilierrechte und eine Einmalfreigabe in der IDE.
 Debuggerauswertungen und ihre Ergebnisabfragen verwenden globale Ausführungsrechte, weil die aktive Projektauswahl den Debuggee nicht sicher zuordnet.
 
 Der Fragedialog bietet **Nie erlauben**, **Verweigern**, **Nur diesmal**, **Für diese Session** und **Immer erlauben**.
 Die Checkbox **Auswahl für globales Setting** wählt den globalen Standard statt einer Projektentscheidung.
-Globale Änderungen setzen die entsprechende Ausnahme des aktuellen Projekts auf **Default** und entfernen dessen bisherige Laufzeitentscheidung.
+Globale Änderungen setzen die entsprechende Ausnahme des aktuellen Projekts oder der Gruppe auf **Default** und entfernen die zugehörige Laufzeitentscheidung.
 IDE-Einstellungen haben ausschließlich einen globalen Bereich. Ohne Projekt ist der globale Bereich vorgegeben.
 
-Dauerhafte Projektentscheidungen stehen neben dem Projekt in `<Projektname>.dai.permissions.json` (Schema 2).
+### Verknüpfte Verzeichnisse
+
+Unter **Berechtigungen → Verzeichnisse für Lese- und Schreibzugriffe** gilt **Verzeichnisverknüpfungen folgen (global)** für alle Projekte
+im jeweiligen Delphi-Profil. Die Option ist standardmäßig aus und wirkt nach dem Speichern auf Dateiwerkzeuge, Projektpfade, Suche und Index.
+
+Bei einem verschobenen Desktop mit direktem Pfad wie `D:\Benutzer\Desktop` genügt die normale Ordnerfreigabe. Für einen gemeinsam genutzten Quellordner kann eine Junction etwa `Projekt\Lib` mit `D:\Shared\Lib` verbinden.
+Bei aktivierter Option gelten die Rechte am Pfad `Projekt\Lib` auch für den Zielordner und seine Unterordner. Das schließt Verknüpfungen ein,
+die später innerhalb eines freigegebenen Ordners hinzukommen. Daher nur einschalten, wenn alle dort schreibberechtigten Personen vertrauenswürdig sind.
+
+DAI folgt dabei Junctions und symbolischen Verzeichnislinks. Bei rekursiven Suchen wird dasselbe physische Verzeichnis pro Suchlauf nur einmal besucht.
+Datei-Symlinks bleiben gesperrt. Für Berechtigungsdateien und die Registrierung von KI-Clients gilt die strikte Pfadprüfung auch bei aktivierter Option.
+
+### Welche Berechtigungen gelten?
+
+| In Delphi geöffnet | Maßgebliche Einstellung |
+| --- | --- |
+| Gespeicherte Projektgruppe | Die Gruppe bestimmt die Rechte und zusätzlichen Verzeichnisse für alle ihre Projekte. Der Wechsel des aktiven Projekts ändert diese Auswahl nicht. |
+| Einzelnes Projekt mit eigenen Rechten oder eigenen Verzeichnissen | Das Projekt verwendet seine eigenen Einstellungen. |
+| Einzelnes Projekt ohne eigene Einstellungen | DAI verwendet die erste lokal gemerkte Gruppe, sofern die gespeicherte Gruppe das Projekt nachweislich noch enthält. Andernfalls gelten die globalen Vorgaben. |
+
+Dauerhafte Rechte stehen neben der jeweiligen Datei. So können `Demo.dai.permissions.json` für `Demo.dproj` und
+`Demo.groupproj.dai.permissions.json` für `Demo.groupproj` nebeneinander liegen (Schema 2).
+
+DAI merkt sich die erste bestätigte Zuordnung beim Öffnen einer gespeicherten Gruppe im lokalen Delphi-Profil.
+Dadurch entsteht beim bloßen Öffnen keine neue Berechtigungsdatei im Projekt. Die automatisch von Delphi erzeugte, ungespeicherte Gruppe
+zählt nicht. Gehört ein Projekt zu mehreren Gruppen, bleibt die erste Verknüpfung für den Einzelstart bestehen. Die Mitgliedschaft muss
+aus der gespeicherten `.groupproj` hervorgehen. Lässt sie sich nicht belegen, übernimmt DAI keine Rechte über diesen Verweis.
+
+Beim Ändern der Gruppenrechte oder der Gruppenverzeichnisse fragt DAI für Projekte mit eigenen Einstellungen nach.
+Die gleiche Wahl erscheint, wenn die bisherige Gruppe fehlt oder das Projekt aus ihr entfernt wurde und eine andere Gruppe verfügbar ist.
+
+- **Gruppenrechte auch beim Einzelstart nutzen** ersetzt die eigenen Projektregeln und Verzeichnisse durch einen Verweis auf die aktuelle Gruppe (`permission_group`).
+- **Beibehalten und nicht mehr fragen** erhält die bisherigen Rechte und merkt die Ausnahme für diese Gruppe in `ignored_group_checks`.
+- **Diesmal beibehalten** lässt die Einstellungen unverändert. Bei der nächsten Änderung fragt DAI wieder.
+
+Ein Verweis aus der Berechtigungsdatei allein genügt nicht. Er muss zur lokalen Zuordnung passen.
+
+DAI prüft bisher keine Signatur. Vor dem Öffnen fremder Projekte die mitgelieferten Berechtigungen prüfen.
+Der [Entwurf für die Signaturprüfung](docs/PermissionSignatures.md) beschreibt die geplante Bestätigung für Projekte und globale DAI-Standardrechte.
 Globale Entscheidungen liegen unter dem DAI-Registryprofil im Unterschlüssel `PermissionsV2`; alte Einstellungen werden nicht übernommen.
 „Default“ erbt den globalen Standard. Eine explizite Projektvorgabe hat Vorrang vor globalen dauerhaften und Laufzeitfreigaben.
 „Verweigern“, „Nur einmal“ und „Session“ sind Laufzeitentscheidungen; „Nie“, „Nachfragen“ und „Immer“ werden gespeichert.
 Die Optionsseite zeigt globale Werte und Projekt-Ausnahmen nebeneinander. Änderungen bleiben bis zum Speichern ein Entwurf; Abbrechen verwirft sie.
 
-Tooltip und Dropdown des DAI-Buttons zeigen **IDE : ...** und **Projekt : ...**.
+### Verzeichnisse für Lese- und Schreibzugriffe
+
+Die Verzeichnisfreigaben legen fest, wo DAI arbeiten darf. Zusätzlich gelten die jeweiligen Lese- und Schreibrechte.
+
+- **Global** erlaubt absolute Ordnerpfade, je einen pro Zeile. Der persönliche Delphi-Projektordner ist standardmäßig aktiviert und lässt sich abwählen.
+- **Projekt oder Gruppe** erlaubt zusätzliche absolute oder relative Ordner. Relative Angaben beziehen sich immer auf den Ordner der Projekt- oder Gruppendatei.
+  Für den gesamten Arbeitsbereich lässt sich die Grenze um eine (`..\`) oder zwei Ebenen (`..\..\`) nach oben verschieben.
+  Eine Freigabe des ganzen Benutzerprofils, Laufwerks oder einer ganzen Netzwerkfreigabe ist ausgeschlossen.
+- DAI speichert diese Verzeichnisse und die erste Gruppenzuordnung pro Windows-Benutzer und Delphi-Profil unter `PermissionsV2\Workspace`.
+  Das Kopieren eines Projekts überträgt damit keine zusätzlichen Verzeichnisfreigaben.
+- Für `project_create`, `project_open` und das Anlegen neuer Projekt- oder Gruppendateien zählen nur die globalen Verzeichnisfreigaben.
+  Bei einer Gruppe prüft DAI auch deren Projektpfade. Liegt ein Pfad außerhalb oder bleibt die Projektliste unklar, fragt DAI vor dem Wechsel in der IDE nach.
+- Für einzelne externe Dateien können `file_read`, `file_write`, `file_edit`, `unit_create` und `form_unit_create` eine einmalige Zustimmung in der IDE anfordern.
+  Sie gilt nur für den angezeigten Vorgang. `file_open` und `file_activate` erhalten dadurch keinen dauerhaften Zugriff.
+  Geschützte Konfigurationen bleiben für das Öffnen und Ändern gesperrt. Schreibgeschützte Referenzen behalten ihren Schutz.
+- Für `source_search` kann ein zusätzlich freigegebener Ordner ausdrücklich als `directory` angegeben werden. Die Standardsuche erweitert sich dadurch nicht.
+
+Tooltip und Dropdown des DAI-Buttons zeigen **IDE : ...** sowie **Projekt : ...** oder **Projektgruppe : ...**.
 „lesen“, „schreiben“ und „Vollzugriff“ fassen die verfügbaren Stufen zusammen; Vollzugriff benötigt zusätzlich Kompilieren und Ausführen.
 Bei fehlendem Leserecht steht „gesperrt“ bzw. „nachfragen“, ohne aktives Projekt „kein Projekt“.
 Chatgebundene Freigaben gelten weiterhin nur für den jeweiligen Chat; die Toolbar zeigt die allgemeine Freigabe des Bereichs.
@@ -463,12 +528,14 @@ Beide Menüeinträge öffnen die DAI-Einstellungen.
 Eine Session-Freigabe besitzt den Schlüssel:
 
 ```text
-<Projektdatei> + <Codex threadId oder MCP-Session-ID> + <Funktionsgruppe>
+<Projekt- oder Gruppendatei> + <Codex threadId oder MCP-Session-ID> + <Funktionsgruppe>
 ```
 
-Beim Schließen eines Projekts werden dessen Laufzeitfreigaben verworfen. Beim Schließen einer Projektgruppe oder der IDE werden alle Laufzeitfreigaben
+Beim Schließen eines einzeln geöffneten Projekts erlöschen auch die über einen Gruppenverweis verwendeten Laufzeitfreigaben.
+Solange die gespeicherte Gruppe geöffnet bleibt, bleibt ihre gemeinsame Freigabe beim Schließen eines einzelnen Mitglieds erhalten.
+Beim Schließen einer Projektgruppe oder der IDE werden alle Laufzeitfreigaben
 verworfen. Ein anderer Codex-Chat erhält daher keine Freigabe aus einem vorherigen Chat, sofern Codex die `threadId` mitsendet.
-Bei einer expliziten Projekt- oder Dateiangabe wird die Berechtigung dem zugehörigen geöffneten Projekt zugeordnet. Ein Gruppen-Build prüft jedes Projekt vor dem Start.
+Bei einer expliziten Projekt- oder Dateiangabe wird die Berechtigung dem zugehörigen geöffneten Projekt zugeordnet. Für eine gespeicherte Gruppe genügt die gemeinsame Freigabe. Ohne gespeicherte Gruppe prüft DAI die beteiligten Projekte einzeln.
 
 ## Datei- und Editorzugriffe
 
@@ -506,7 +573,7 @@ Vor jedem vollständigen `.pas`-Ersetzen prüft DAI lexikalisch Unit-Kopf, `inte
 Unvollständige Inhalte, unterminierte Kommentare/Strings und versehentlich zurückgeschriebene Interfaceansichten werden vor jeder Mutation abgewiesen.
 Leere Interfaces mit gültigem Unit-Abschluss bleiben erlaubt. Diese Strukturprüfung ersetzt keinen Delphi-Compiler und wertet keine Präprozessorsymbole aus.
 
-Geschlossene Dateien werden nur geschrieben, wenn sie innerhalb eines geöffneten Projektverzeichnisses liegen. Bei vorhandenen Dateien behält DAI
+Geschlossene Dateien erfordern `save: true` und einen freigegebenen Pfad oder eine Einmalbestätigung. Bei vorhandenen Dateien behält DAI
 einheitliches CRLF beziehungsweise LF bei. Für neue Dateien bleibt ein bereits einheitliches CRLF oder LF aus dem übergebenen Inhalt erhalten. Gemischte
 Zeilenenden sowie alleinstehendes CR werden auf das vorhandene einheitliche Format normalisiert; fehlt ein eindeutiges Format, wird CRLF verwendet. Es gibt
 keine projektweite oder repositoryweite Umstellung zwischen CRLF und LF.
@@ -589,7 +656,7 @@ von 100.000 Backtracking-Aufrufen und 256 Rekursionsebenen; zwischen Matchversuc
 `content_use_regex: true` erfordert eine nicht leere `content_query`; ohne Inhaltsabfrage werden Dateien nicht dafür gelesen.
 
 `source_search` endet standardmäßig nach 200 Treffern, 10.000 Dateien oder 5 Sekunden; die Obergrenzen liegen bei 1.000 Treffern, 100.000 Dateien und
-30 Sekunden. Dateien über 2 MiB, binäre Inhalte und Reparse-Verknüpfungen werden übersprungen. `truncated`, `limit_reason`, `files_skipped`
+30 Sekunden. Dateien über 2 MiB, binäre Inhalte und standardmäßig auch Verzeichnisverknüpfungen werden übersprungen. `truncated`, `limit_reason`, `files_skipped`
 und `snapshot_files_skipped` zeigen Grenzen und ausgelassene Dateien an. Eine begrenzte Suche bestätigt nicht die Abwesenheit eines Symbols.
 Die Sammlung der IDE-Metadaten wird separat als `preparation_ms` ausgewiesen; deren bestehende OTA-Hauptthreadaufrufe können auf eine beschäftigte IDE warten.
 Trefferausschnitte ersetzen nicht das Lesen der tatsächlichen Deklaration mit `file_read` beziehungsweise `reference_file_read`.
@@ -597,8 +664,8 @@ Trefferausschnitte ersetzen nicht das Lesen der tatsächlichen Deklaration mit `
 `reference_roots_list` zeigt die tatsächlichen Pfade und ihre Aliase. Sämtliche Referenzverzeichnisse sind ReadOnly, auch wenn sie gleichzeitig
 in einer Projektgruppe oder im Editor geöffnet sind. `file_write` und die Projekt-/Unit-Ersteller lehnen dort Änderungen ab.
 Speichern und Entfernen prüfen außerdem Projekt-, Gruppen- und Begleitdateien, einschließlich `.dproj` und `.dproj.local`.
-IDE-Builds prüfen geänderte Editorpuffer, Projektabhängigkeiten und Ausgabeziele vor dem Start. Schreibpfade über Reparse-Verknüpfungen
-werden auch dann abgelehnt, wenn erst eine neue Datei unterhalb einer Junction entstehen würde.
+IDE-Builds prüfen geänderte Editorpuffer, Projektabhängigkeiten und Ausgabeziele vor dem Start. Die globale Einstellung zu Verzeichnisverknüpfungen gilt
+auch beim Anlegen neuer Dateien unterhalb einer Junction.
 
 Diese Regeln kontrollieren die DAI-Datei-/Projektoperationen. Ausdrücklich freigegebene Compilerargumente und benutzerdefinierte Buildskripte
 laufen ohne Dateisystem-Sandbox; ihre eigenen Dateioperationen kann DAI damit nicht vollständig beschränken.
@@ -868,16 +935,14 @@ Schreibgeschützt bleiben:
 %PUBLIC%\Documents\Embarcadero\Studio\37.0\Samples
 ```
 
-Zusätzliche Verzeichnisse aus den Optionen sind ebenfalls ausschließlich lesbar.
+Auch Ordner aus der Liste **Zusätzliche schreibgeschützte Verzeichnisse** bleiben bei einer überlappenden Schreibfreigabe schreibgeschützt.
 
-Der Vorschlag für das persönliche Projektverzeichnis wird anhand der Windows-UI-Sprache und vorhandener Verzeichnisse ermittelt:
+Für den persönlichen Projektordner verwendet DAI den absoluten, aufgelösten Wert von `BDSPROJECTSDIR`, sofern vorhanden.
+Ansonsten bestimmt die Sprache der IDE den letzten Ordnernamen unter `%USERPROFILE%\Documents\Embarcadero\Studio`.
 
-```text
-Englisch:   %USERPROFILE%\Documents\Embarcadero\Studio\37.0\Projects
-Deutsch:    %USERPROFILE%\Documents\Embarcadero\Studio\37.0\Projekte
-Italienisch:%USERPROFILE%\Documents\Embarcadero\Studio\37.0\Progetti
-Japanisch:  %USERPROFILE%\Documents\Embarcadero\Studio\37.0\プロジェクト
-```
+| Deutsch | Englisch | Französisch | Japanisch |
+| --- | --- | --- | --- |
+| `Projekte` | `Projects` | `Projets` | `プロジェクト` |
 
 ## Projektoperationen
 
@@ -931,6 +996,26 @@ Verfügbare Werkzeuge:
 - `project_stop`
 - `msbuild_execute`
 - `dcc32_execute`
+
+### Einmalfreigabe für Build-Parameter
+
+Beim Setzen oder Entfernen von „Optional Parameters“ (`DCC_AdditionalSwitches`) und Build-Ereignissen fragt DAI in der IDE nach.
+Diese Entscheidung gilt nur für die Änderung. Auch bei dauerhafter Kompiliererlaubnis prüft DAI vor jedem über MCP angeforderten
+Make oder Build die wirksamen Werte der aktiven Konfiguration und Plattform, einschließlich geerbter und zusammengeführter Optionen.
+Das gilt auch für bereits vorhandene Projektdateien und Änderungen außerhalb von DAI.
+
+- `project_compile` prüft das Projekt und seine von der IDE gemeldeten Abhängigkeiten. `project_group_compile` prüft die ganze Gruppe vor dem ersten Build.
+- `project_run` prüft vor dem expliziten Build und vor dem Debuggerstart. Auch mit `build_first=false` kann die IDE beim Debuggerstart kompilieren und benötigt dafür die Kompilierberechtigung.
+- Für `DCC_AdditionalSwitches` genügen bei den einzelnen Schaltern `-B`, `-Q`, `-H+`, `-H-`, `-W+` und `-W-` sowie Kombinationen daraus die normalen Kompilierrechte.
+  Weitere Schalter, Pfade, Makros und Antwortdateien erfordern eine Einmalfreigabe. Das gilt auch für nicht leere `BCC_AdditionalOptions`,
+  `ILINK_AdditionalOptions`, `TASM_AdditionalSwitches`, `PreBuildEvent`, `PreLinkEvent` und `PostBuildEvent`.
+- Die Freigabe gilt pro Auftrag für die angezeigten Werte und das jeweilige Build-Ziel. DAI liest die Optionen unmittelbar vor dem Build erneut.
+  Erscheinen dabei neue freigabepflichtige Werte, bricht DAI den Vorgang ab.
+- Die Prüfung verwendet die von der ToolsAPI gemeldeten Optionen. Der Dialog zeigt Makros und Verweise auf Antwortdateien im Wortlaut.
+  Die Auswertung zusätzlicher MSBuild-Importe, Makros und Dateiinhalte erfolgt durch das jeweilige Build-Werkzeug.
+
+Bei `msbuild_execute` und `dcc32_execute` bestätigt der Benutzer jeden Aufruf einzeln mit EXE, Arbeitsverzeichnis und Argumentliste.
+Der Dialog bietet „Einmal erlauben“ und „Ablehnen“ an.
 
 `msbuild_execute` startet ausschließlich eine bekannte oder explizit angegebene `MSBuild.exe`. Ein expliziter Pfad muss unter `%BDS%`, `%WINDIR%`,
 `%ProgramFiles%` oder `%ProgramFiles(x86)%` liegen. `dcc32_execute` verwendet ausschließlich `%BDS%\bin\dcc32.exe`.
@@ -1079,7 +1164,10 @@ Unmarkierte DAI-Einträge und nachträglich geänderte verwaltete Einträge gelt
 Neue Dateien und Sicherungen mit Token erhalten private Windows-Dateirechte. Der Status enthält keine Tokenwerte.
 
 Zum Austausch einer laufenden Bridge die betroffenen Bridge-Prozesse zuerst beenden.
-Die automatische Einrichtung verwendet die Delphi-Brücke neben dem Package. `Build.ps1` baut beide.
+Die automatische Einrichtung verwendet die Delphi-Brücke neben dem Package. Bei einem Versionswechsel beide Projekte für dieselbe IDE-Plattform bauen.
+`Build.ps1` und die Projektgruppe `Projects/DAIProjectGroup.groupproj` enthalten beide Projekte.
+DAI liest die eingebettete Versionskennung der Bridge ohne Programmstart. Bei einer erkennbaren älteren oder neueren Kennung zeigt es beide Versionen an.
+Nach dem Austausch die Registrierung prüfen und bei Bedarf aktualisieren. Laufende STDIO-Clients übernehmen die neue EXE beim nächsten Verbindungsstart.
 Die Prüfung einer bestehenden Registrierung akzeptiert eine Bridge mit passender STDIO-Broker-Version auch aus einem anderen Verzeichnis.
 Ein gemeinsamer Starthelfer kann ein anderes gültiges Delphi-Profil adressieren. Der frühere `--url`-Modus verwendet `DAI_MCP_TOKEN`.
 Nach Änderungen von Port, Token oder Registrierung die betroffenen MCP-Verbindungen neu laden bzw. den KI-Client neu starten.
@@ -1433,16 +1521,20 @@ beschreibt Aufrufe, Package-Registrierung, Quelle und Austausch der EXEs.
 
 Die Projektgruppe für den IDE-Build liegt unter [`Projects/DAIProjectGroup.groupproj`](Projects/DAIProjectGroup.groupproj).
 
-Das Pre-Build-Ereignis der `Projects/DAI.McpBridge.dproj` läuft beim Kompilieren und Erzeugen in Delphi sowie beim Aufruf über `Build.ps1` oder
-`Build+Register.cmd`. Es prüft den konkreten Ausgabepfad für die gewählte Plattform. Läuft dort eine Bridge in derselben Windows-Sitzung,
-verschiebt das Skript die alte EXE nach `DAI.McpBridge.exe.prebuild` und beendet die zugehörigen Prozesse. Damit kann Delphi den alten Broker
-während des Builds nicht erneut von diesem Pfad starten. Betroffene STDIO-Clients müssen ihre MCP-Verbindung anschließend neu herstellen.
+### Laufende IDE und Bridge
 
-Kann der Compiler die aktuelle BPL wegen einer Dateisperre nicht erstellen (`F2039`), versucht `Build.ps1`, sie nach
-`DAI<Version>.bpl.deleted` umzubenennen, und wiederholt den Package-Build einmal. Eine vorhandene Sicherung wird gelöscht;
-ist auch sie gesperrt, wird ein nummerierter Name wie `DAI370.1.bpl.deleted` verwendet. Andere Compilerfehler lösen diesen
-Versuch nicht aus. Die laufende IDE verwendet weiterhin das bereits geladene Package; zum Laden des neuen Builds die IDE neu starten.
-Scheitert der wiederholte Build, bleibt die bisherige BPL unter dem gemeldeten Sicherungsnamen erhalten.
+Beim externen Build verwaltet der mitgelieferte `DelphiCompileHelper.exe` gesperrte BPLs und EXEs. Er räumt alte Sicherungen
+auf und benennt die gesperrte Ausgabe vor dem Kompilieren um. Ist etwa `DAI370.bpl.deleted` noch belegt, verwendet er
+`DAI370.bpl.deleted2`, `DAI370.bpl.deleted3` usw. Für die Bridge gilt dasselbe Schema ab `DAI.McpBridge.exe.deleted`.
+
+Bleibt der ursprüngliche Pfad nach einem Fehler frei, stellt der Helper die in diesem Durchlauf umbenannte Datei wieder her.
+Blockiert Windows die Wiederherstellung, meldet der Helper beide Pfade und den Windows-Fehler. `Build.ps1` übernimmt den Fehler
+ohne zweiten Compilerlauf. Nach Erfolg prüft das Skript für Package und Bridge jeweils, ob die erwartete Datei neu geschrieben wurde und
+ob ihr Binärformat zur gewählten Architektur passt. Erst danach kommt die Registrierung infrage.
+
+Beim direkten Bridge-Build in Delphi verschiebt das Pre-Build-Ereignis nur die gesperrte EXE der Zielplattform nach demselben Namensschema.
+Das Ereignis beendet keine Bridge-Prozesse. Dieses IDE-Ereignis läuft vor dem Compiler. Scheitert der direkte IDE-Build, kann die bisherige
+EXE noch unter dem Sicherungsnamen liegen. Beim nächsten Start lädt Delphi die neue BPL, und neue Bridge-Prozesse verwenden die neue EXE.
 
 Mit `-DelphiVersion 11`, `12` oder `13` wird die passende Installation anhand ihrer BDS-Registryversion gesucht:
 
@@ -1452,10 +1544,10 @@ Mit `-DelphiVersion 11`, `12` oder `13` wird die passende Installation anhand ih
 | 12 Athens | `23.0` | `290` / `DAI290.bpl` |
 | 13 Florence | `37.0` | `370` / `DAI370.bpl` |
 
-Die Suche berücksichtigt die Installationswerte unter HKCU und HKLM in beiden Registryansichten. Mit `-DelphiVersion` wird ein geerbtes `%BDS%`
-ignoriert, damit beispielsweise Delphi 11 nicht versehentlich mit der Delphi-13-Toolchain gebaut wird. Ein ausdrücklich angegebenes `-BdsRoot`
-muss auf die registrierte Standardinstallation der gewählten Delphi-Version zeigen.
-`-SkipMissing` überspringt eine nicht installierte Version mit einer Meldung und ohne Fehler. Build- oder Registrierungsfehler bleiben Fehler.
+`DelphiCompileHelper -IsInstalled` prüft je Version `:x86` und `:x64` im Standardprofil `BDS`. Exitcode 4 überspringt eine fehlende
+IDE-Architektur. Ein verfügbarer Win64-Compiler allein genügt zum Bauen mit `-Platform Both`, für die Registrierung zählt die installierte IDE.
+`-DelphiVersion` ignoriert ein geerbtes `%BDS%`. Für den Einzelbuild mit `-BdsRoot` prüft das Skript zusätzlich den registrierten Installationspfad.
+`-SkipMissing` überspringt eine fehlende Version, wenn kein explizites Installationsverzeichnis angegeben wurde.
 
 ## Installation in der 32- und 64-Bit-IDE
 
@@ -1465,10 +1557,10 @@ Ein fertiges GitHub-Release entpacken und [`Register-DAI.cmd`](docs/Release-Inst
 Wer Release-Artefakte erstellt, kann nach den gewünschten Release-Builds die ausgewählten Ziele zu einer ZIP-Datei zusammenfassen.
 
 ```powershell
-.\BuildHelper\New-DAIReleaseArchive.ps1 -Version 1.2.43 -Target 11-Win32,13-Win32,13-Win64
+.\BuildHelper\New-DAIReleaseArchive.ps1 -Version 1.2.44 -Target 11-Win32,13-Win32,13-Win64
 ```
 
-Das Beispiel übernimmt die Binaries aus `Build/_Win32` und `Build/_Win64`. In `dist/DAI-1.2.43.zip` heißen die Ordner `Win32` und `Win64`. Für den Upload mit `RELEASE.cmd` lässt sich GitHub CLI bei Bedarf
+Das Beispiel übernimmt die Binaries aus `Build/_Win32` und `Build/_Win64`. In `dist/DAI-1.2.44.zip` heißen die Ordner `Win32` und `Win64`. Für den Upload mit `RELEASE.cmd` lässt sich GitHub CLI bei Bedarf
 über [`Install-GitHub-CLI.cmd`](Install-GitHub-CLI.cmd) installieren. Die Batch verwendet Chocolatey (`gh`), wenn es verfügbar ist,
 ansonsten WinGet (`GitHub.cli`). Eine vorhandene Installation wird weiterverwendet.
 
@@ -1505,19 +1597,36 @@ Andere Packages bleiben erhalten. Es werden keine HKLM-Schlüssel geschrieben un
 Die betreffende IDE vor Build und Registrierung schließen und anschließend wieder öffnen, damit sie das Package lädt und keine alten Registrierungen
 beim Beenden zurückschreibt. Eine fehlende 64-Bit-IDE wird bei `-Platform IDE` übersprungen.
 
-Für Delphi 11 bis 13 gemeinsam:
+### Build- und Registrierungsmenü
+
+`Build+Register.cmd` startet `BuildHelper\Build.ps1 -Menu`. Die Auswahl erfolgt mit einer Taste. Der Helper baut jeweils Package und Bridge
+für die tatsächlich installierten IDE-Architekturen von Delphi 11 bis 13 im Profil `BDS`.
+
+| Taste | Aktion | Registrierung |
+| --- | --- | --- |
+| **B** | Alle installierten Versionen bauen | Keine |
+| **A** | Alle installierten Versionen bauen und registrieren | Automatisch im Standardprofil `BDS` |
+| **N** | Nur die neueste installierte Version bauen und registrieren | Automatisch im Standardprofil `BDS` |
+| **R** | Vorhandene DAI-Packages in `DelphiRegisterHelper.exe` öffnen | Versionen, Architekturen und weitere Profile im Dialog auswählen |
+
+Bei **B** und **A** baut DAI in aufsteigender Reihenfolge, sodass die neueste Version zuletzt die gemeinsame Bridge schreibt.
+Nach einem Fehler läuft die nächste Version weiter. **N** sucht von oben und meldet einen Fehler beim jüngsten installierten Delphi direkt.
+Die automatische Registrierung erfolgt pro Delphi-Version erst, wenn alle gewählten Plattformen für Package und Bridge erfolgreich geprüft wurden.
+**R** übergibt die vorhandenen versionierten Packages aus `Build\_Win32` und `Build\_Win64`. Der Dialog übernimmt Änderungen erst nach deiner Auswahl.
+
+Für Skripte und CI funktionieren die gleichen Buchstaben ohne Menü. Der bisherige Aufruf mit `--no-pause` allein entspricht **A**.
+Bei einem Fehler oder ohne passende IDE liefert der Menübuild Exitcode 1, bei Erfolg 0.
 
 ```bat
-BUILD+REGISTER.cmd
+Build+Register.cmd -Action B --no-pause
+Build+Register.cmd -Action A --no-pause
+Build+Register.cmd -Action N --no-pause
+Build+Register.cmd -Action R
 ```
 
-Die CMD-Datei ruft für jede Version `BuildHelper/Build.ps1 -Configuration Release -Platform IDE -DelphiVersion <Version> -Register -SkipMissing` auf.
-Nicht installierte Versionen werden übersprungen. Nach einem Fehler werden die übrigen Versionen trotzdem versucht; der abschließende Exitcode
-ist `1`, wenn mindestens ein Build oder eine Registrierung fehlschlug, sonst `0`. Standardmäßig bleibt das Fenster mit `pause` geöffnet.
-Für unbeaufsichtigte Aufrufe entfällt die Pause:
-
-```bat
-BUILD+REGISTER.cmd --no-pause
+```powershell
+.\BuildHelper\Build.ps1 -Action B
+.\BuildHelper\Build.ps1 -Action N
 ```
 
 Beide vollständigen Package-Builds wurden mit Delphi 13 / BDS 37.0 geprüft. Der Nutzer bestätigte außerdem Build und Package-Installation unter Delphi 11.
@@ -1558,13 +1667,17 @@ Die isolierten Tests verwenden eigene Fixtures und IDE-/Settings-Stubs:
 .\Scripts\Test.SearchDispatch.ps1 -Platform Both
 .\Scripts\Test.SourcePaths.ps1 -Platform Both -StrictSeparators
 .\Scripts\Test.EditorWrite.ps1 -Platform Both
+.\Scripts\Test.ProjectGroups.ps1 -Platform Both
+.\Scripts\Test.PermissionRouting.ps1 -Platform Both
+.\Scripts\Test.PermissionOptions.ps1 -Platform Win32
+.\Scripts\Test.PermissionOptions.ps1 -Platform Win64
 .\Scripts\Test.EditorChanges.ps1 -Platform Both
 .\Scripts\Test.ProjectSummary.ps1 -Platform Both
 .\Scripts\Test.PackageSummary.ps1 -Platform Both
 .\Scripts\Test.Packages.ps1 -Platform Both
 .\Scripts\Test.PackageDispatch.ps1 -Platform Both
 .\Scripts\Test.Windows.ps1 -Platform Both
-.\Scripts\Test.ReadOnlyPolicy.ps1 -Platform Both
+.\Scripts\Test.ReadOnlyPolicy.ps1
 .\Scripts\Test.CodeInsight.ps1 -Platform Both
 .\Scripts\Test.Designer.ps1 -Platform Both
 .\Scripts\Test.Build.ps1 -Platform Both

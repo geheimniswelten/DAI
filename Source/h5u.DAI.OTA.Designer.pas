@@ -34,6 +34,7 @@ uses
   Winapi.Windows,
   ToolsAPI,
   h5u.DAI.OTA.Helpers,
+  h5u.DAI.Permissions.FileGuard,
   h5u.DAI.Source.Regex,
   h5u.DAI.Settings,
   h5u.DAI.Types;
@@ -1262,6 +1263,7 @@ var
   LResult: TJSONObject;
 begin
   LFileName := DesignerFileName(AFileName);
+  DAIRequireToolFile(LFileName);
   LFormEditor := TDAIOTA.EnsureFormDesigner(LFileName);
   if not Assigned(LFormEditor) then
     raise EInvalidOperation.CreateFmt('Die angegebene Datei hat keinen verfügbaren Formdesigner: %s', [LFileName]);

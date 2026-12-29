@@ -340,6 +340,12 @@ begin
     LResult.Free;
     LResult := nil;
     Reset;
+    TDAIPermissionManager.OpenGroupKey := 'C:\IsolatedSearchDispatch\Main.groupproj';
+    TDAISourceSearchService.PreparedProjectKeys := [GContext.ProjectKey, CSecondProject];
+    DispatchSearch('source_search', LArguments, GContext).Free;
+    Check(Length(TDAIPermissionManager.Instance.Requests) = 1, 'saved group search asks one read question');
+    Check(TDAIPermissionManager.Instance.Requests[0].Context.ProjectKey = TDAIPermissionManager.OpenGroupKey, 'saved group is the scope');
+    Reset;
     TDAISourceSearchService.PreparedProjectKeys := [CSecondProject, CDeniedProject];
     TDAIPermissionManager.Instance.DeniedProjectKey := CDeniedProject;
     LDenied := False;

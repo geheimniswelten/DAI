@@ -263,7 +263,8 @@ begin
     '},"additionalProperties":false}',
     True);
   AddTool(Result, 'project_option_set',
-    'Setzt einen eigenen Wert am ausdrücklichen Konfigurations-/Plattformziel; bleibt ungespeichert bis project_save.',
+    'Setzt einen eigenen Wert am ausdrücklichen Konfigurations-/Plattformziel; bleibt ungespeichert bis project_save. ' +
+    'Zusatzparameter und Build-Ereignisse erfordern eine Einmalfreigabe.',
     '{"type":"object","properties":{' +
     '"project":{"type":"string"},' +
     '"configuration":{"type":"string","description":"SDK-Schlüssel oder eindeutiger Konfigurationsname; Base für gemeinsame Optionen."},' +
@@ -275,7 +276,8 @@ begin
     '},"additionalProperties":false,"required":["configuration","platform","name","value"]}',
     False);
   AddTool(Result, 'project_option_remove',
-    'Entfernt die eigene Option mit ToolsAPI.Remove; danach gilt wieder Vererbung. Speichern separat.',
+    'Entfernt die eigene Option mit ToolsAPI.Remove; danach gilt wieder Vererbung. Speichern separat. ' +
+    'Das Entfernen von Zusatzparametern oder Build-Ereignissen erfordert eine Einmalfreigabe.',
     '{"type":"object","properties":{' +
     '"project":{"type":"string"},' +
     '"configuration":{"type":"string","description":"SDK-Schlüssel oder eindeutiger Konfigurationsname; Base für gemeinsame Optionen."},' +
@@ -603,7 +605,8 @@ begin
   AddTool(
     Result,
     'file_read',
-    'Liest den aktuellen Inhalt, bei Pascal-Units standardmäßig bis implementation; für Änderungen interfaces_only=false verwenden.',
+    'Liest den aktuellen Inhalt, bei Pascal-Units standardmäßig bis implementation. ' +
+    'Für Änderungen interfaces_only=false verwenden. Externe Einzeldateien können eine Einmalbestätigung in der IDE erfordern.',
     '{"type":"object","properties":{"file":{"type":"string"},"maximum_characters":{"type":"integer","minimum":0},' +
     '"interfaces_only":{"type":"boolean","default":true}},"required":["file"],"additionalProperties":false}',
     True
@@ -817,7 +820,9 @@ begin
   AddTool(
     Result,
     'file_write',
-    'Ersetzt Editorpuffer; geschlossene Workspace-Dateien benötigen save=true. Für DFM/FMX möglichst die nativen Designerwerkzeuge verwenden; ' +
+    'Ersetzt Editorpuffer. Geschlossene Dateien benötigen save=true, externe Pfade ggf. eine Einmalbestätigung. Neue Projektdateien verwenden globale Freigaben. ' +
+    'DAI-Berechtigungen und KI-Clientkonfigurationen sind gesperrt. ' +
+    'Für DFM/FMX möglichst die nativen Designerwerkzeuge verwenden. ' +
     'Formulartext ausschließlich im IDE-Textpuffer ändern. Pascal-Einrückung folgt den Optionen der Zieldatei; ' +
     'indentation_normalized meldet Tab-Umwandlungen. Tabs in Kommentaren und Stringliteralen bleiben erhalten.',
     '{"type":"object","properties":{"file":{"type":"string"},"content":{"type":"string"},"expected_sha256":{"type":"string"},' +
@@ -827,7 +832,9 @@ begin
   AddTool(
     Result,
     'file_edit',
-    'Ersetzt eindeutige Textstellen im aktuellen vollständigen Inhalt. Alle edits beziehen sich auf denselben ursprünglichen Inhalt; ' +
+    'Ersetzt eindeutige Textstellen im aktuellen vollständigen Inhalt. Für externe Dateien kann die IDE einmalig nachfragen. ' +
+    'DAI-Berechtigungen und KI-Clientkonfigurationen sind gesperrt. ' +
+    'Alle edits beziehen sich auf denselben ursprünglichen Inhalt. ' +
     'old_text muss genau einmal vorkommen. Für Einfügungen Kontext mit angeben, für Löschen new_text leer lassen. ' +
     'Offene Editorpuffer werden gezielt und Undo-fähig geändert; save ist standardmäßig false. ' +
     'Pascal-Einrückung folgt den Optionen der Zieldatei; indentation_normalized meldet Tab-Umwandlungen. ' +
@@ -842,6 +849,7 @@ begin
     Result,
     'project_create',
     'Erstellt Console- oder VCL-Projekt in der aktuellen Projektgruppe, bei VCL mit Hauptformular. ' +
+    'Außerhalb globaler Verzeichnisfreigaben ist eine Einmalbestätigung in der IDE nötig. ' +
     'save=false erzeugt ungespeicherte OTA-Module. close_others=true schließt vorher die Projektgruppe; Delphi-Speichern/Abbrechen bleibt wirksam.',
     {$IF CompilerVersion >= 36.0}  // Delphi 12+
     '''
@@ -916,7 +924,9 @@ begin
   AddTool(
     Result,
     'project_open',
-    'Öffnet ein Projekt als Auftrag mit request_id. close_others=true schließt vorher die Gruppe; GROUPPROJ ersetzt sie. ' +
+    'Öffnet ein Projekt als Auftrag mit request_id. ' +
+    'Projekt- und Gruppenpfade außerhalb globaler Freigaben erfordern eine Einmalbestätigung in der IDE. ' +
+    'close_others=true schließt vorher die Gruppe; GROUPPROJ ersetzt sie. ' +
     'Delphi-Speichern/Abbrechen bleibt wirksam. Nur request_id fragt den Status ab; Timeout bricht den Wechsel nicht ab.',
     '{"type":"object","properties":{"file":{"type":"string"},"close_others":{"type":"boolean","default":false},' +
     '"request_id":{"type":"string","maxLength":128}},"anyOf":[{"required":["file"]},{"required":["request_id"]}],"additionalProperties":false}',
@@ -939,26 +949,28 @@ begin
   AddTool(
     Result,
     'unit_create',
-    'Erstellt eine Unit innerhalb eines geöffneten Projekts.',
+    'Erstellt eine Unit für ein geöffnetes Projekt. Außerhalb freigegebener Verzeichnisse fragt die IDE einmalig nach.',
     '{"type":"object","properties":{"project":{"type":"string"},"file":{"type":"string"},"source":{"type":"string"}},"required":["file"],"additionalProperties":false}',
     False
   );
   AddTool(
     Result,
     'form_unit_create',
-    'Erstellt eine VCL-Form-Unit innerhalb eines geöffneten Projekts.',
+    'Erstellt eine VCL-Form-Unit für ein geöffnetes Projekt. Außerhalb freigegebener Verzeichnisse fragt die IDE einmalig für PAS und DFM nach.',
     '{"type":"object","properties":{"project":{"type":"string"},"file":{"type":"string"},"form_name":{"type":"string"},' +
     '"ancestor_name":{"type":"string"}},"required":["file"],"additionalProperties":false}',
     False
   );
   AddTool(Result, 'file_open',
-    'Öffnet eine Datei in der IDE oder zeigt ihren vorhandenen Editor. Mit line zur Quellstelle springen. Geladene DPR/DPK werden als Projektquelltext angezeigt.',
+    'Öffnet Projekt- und Referenzdateien oder zeigt bereits geladene Dateien. ' +
+    'DAI-Berechtigungen und KI-Clientkonfigurationen sind gesperrt. ' +
+    'Mit line zur Quellstelle springen. Geladene DPR/DPK werden als Projektquelltext angezeigt.',
     '{"type":"object","properties":{"file":{"type":"string"},' +
     '"line":{"type":"integer","minimum":1,"maximum":2147483647,"description":"Zeile im aktuellen Quelltext (ab 1)."},' +
     '"column":{"type":"integer","minimum":1,"maximum":32767,"description":"Visuelle Editorspalte (ab 1, Standard 1); erfordert line."}},' +
     '"required":["file"],"additionalProperties":false}',
     False);
-  AddTool(Result, 'file_activate', 'Aktiviert eine geöffnete Datei oder öffnet sie bei Bedarf. Mit line zur Quellstelle springen.',
+  AddTool(Result, 'file_activate', 'Aktiviert eine Datei mit denselben Zugriffsgrenzen wie file_open. Mit line zur Quellstelle springen.',
     '{"type":"object","properties":{"file":{"type":"string"},' +
     '"line":{"type":"integer","minimum":1,"maximum":2147483647,"description":"Zeile im aktuellen Quelltext (ab 1)."},' +
     '"column":{"type":"integer","minimum":1,"maximum":32767,"description":"Visuelle Editorspalte (ab 1, Standard 1); erfordert line."}},' +
@@ -1028,21 +1040,24 @@ begin
   AddTool(
     Result,
     'project_compile',
-    'Kompiliert ein geöffnetes Projekt mit Make oder Build.',
+    'Kompiliert ein geöffnetes Projekt mit Make oder Build. ' +
+    'Prüft vor dem Build die wirksamen Zusatzparameter und Build-Ereignisse.',
     '{"type":"object","properties":{"project":{"type":"string"},"full_build":{"type":"boolean"},"clear_messages":{"type":"boolean"}},"additionalProperties":false}',
     False
   );
   AddTool(
     Result,
     'project_group_compile',
-    'Kompiliert alle Projekte der aktuellen Projektgruppe.',
+    'Kompiliert alle Projekte der aktuellen Projektgruppe. ' +
+    'Prüft vorab die Zusatzparameter und Build-Ereignisse aller Projekte.',
     '{"type":"object","properties":{"full_build":{"type":"boolean"},"clear_messages":{"type":"boolean"}},"additionalProperties":false}',
     False
   );
   AddTool(
     Result,
     'project_run',
-    'Startet ein Projekt mit oder ohne Debugger; optional wird vorher kompiliert.',
+    'Startet ein Projekt mit oder ohne Debugger; optional wird vorher kompiliert. ' +
+    'Prüft auch vor einem möglichen automatischen Debugger-Build die Zusatzparameter und Build-Ereignisse.',
     '{"type":"object","properties":{"project":{"type":"string"},"debugger":{"type":"boolean"},"build_first":{"type":"boolean"}},"additionalProperties":false}',
     False
   );
@@ -1225,7 +1240,8 @@ begin
   AddTool(
     Result,
     'msbuild_execute',
-    'Ruft eine bekannte MSBuild.exe direkt und ohne Shell-Interpretation auf.',
+    'Ruft eine bekannte MSBuild.exe direkt und ohne Shell-Interpretation auf. ' +
+    'Jeder Aufruf erfordert eine Einmalfreigabe in der IDE.',
     '{"type":"object","properties":{"executable":{"type":"string"},"arguments":{"type":"array","items":{"type":"string"}},' +
     '"working_directory":{"type":"string"},"timeout_ms":{"type":"integer","minimum":1000,"maximum":1800000},' +
     '"output_codepage":{"type":"integer","minimum":0,"maximum":65535,"default":0,"description":"0: Windows-OEM; BOM wird erkannt."}},"additionalProperties":false}',
@@ -1234,7 +1250,8 @@ begin
   AddTool(
     Result,
     'dcc32_execute',
-    'Ruft %BDS%\\bin\\dcc32.exe direkt und ohne Shell-Interpretation auf.',
+    'Ruft %BDS%\\bin\\dcc32.exe direkt und ohne Shell-Interpretation auf. ' +
+    'Jeder Aufruf erfordert eine Einmalfreigabe in der IDE.',
     '{"type":"object","properties":{"arguments":{"type":"array","items":{"type":"string"}},"working_directory":{"type":"string"},' +
     '"timeout_ms":{"type":"integer","minimum":1000,"maximum":1800000},' +
     '"output_codepage":{"type":"integer","minimum":0,"maximum":65535,"default":0,"description":"0: Windows-OEM; BOM wird erkannt."}},"additionalProperties":false}',

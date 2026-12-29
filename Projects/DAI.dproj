@@ -204,6 +204,7 @@
         <DCCReference Include="..\Source\h5u.DAI.OTA.CodeInsight.pas"/>
         <DCCReference Include="..\Source\h5u.DAI.OTA.Files.pas"/>
         <DCCReference Include="..\Source\h5u.DAI.OTA.Helpers.pas"/>
+        <DCCReference Include="..\Source\h5u.DAI.OTA.Permissions.pas"/>
         <DCCReference Include="..\Source\h5u.DAI.OTA.LoadedFiles.pas"/>
         <DCCReference Include="..\Source\h5u.DAI.OTA.Creators.pas"/>
         <DCCReference Include="..\Source\h5u.DAI.OTA.ProjectOptions.pas"/>
@@ -220,7 +221,10 @@
         <DCCReference Include="..\Source\h5u.DAI.Source.View.pas"/>
         <DCCReference Include="..\Source\h5u.DAI.Windows.Interaction.pas"/>
         <DCCReference Include="..\Source\h5u.DAI.Windows.Inspection.pas"/>
+        <DCCReference Include="..\Source\h5u.DAI.Permissions.Build.pas"/>
         <DCCReference Include="..\Source\h5u.DAI.Permissions.Dialog.pas"/>
+        <DCCReference Include="..\Source\h5u.DAI.Permissions.FileGuard.pas"/>
+        <DCCReference Include="..\Source\h5u.DAI.Permissions.Workspace.pas"/>
         <DCCReference Include="..\Source\h5u.DAI.Permissions.Manager.pas"/>
         <DCCReference Include="..\Source\h5u.DAI.Permissions.Store.pas"/>
         <DCCReference Include="..\Source\h5u.DAI.Launcher.Processes.pas"/>

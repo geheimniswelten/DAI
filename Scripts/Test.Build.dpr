@@ -14,6 +14,9 @@ uses
   DAI.ProjectOptions.Fixture,
   DAI.Build.Fixture,
   h5u.DAI.OTA.Build,
+  h5u.DAI.Permissions.Dialog,
+  h5u.DAI.Process,
+  h5u.DAI.Types,
   h5u.DAI.OTA.Helpers;
 
 type
@@ -91,8 +94,14 @@ end;
 function NewProject(const AName: string; const ABuilder: IOTAProjectBuilder): IOTAProject;
 var
   LProject: TTestProject;
+  LOptions: TTestProjectOptions;
 begin
   LProject := TTestProject.Create;
+  LOptions := TTestProjectOptions.Create;
+  LProject.OptionsValue := LOptions;
+  LProject.ConfigurationValue := 'Debug';
+  LProject.PlatformValue := 'Win32';
+  LOptions.ActiveConfigurationValue := TTestConfiguration.Create('Cfg_1_Win32', 'Debug', 'Win32', nil);
   LProject.FileNameValue := TPath.Combine(FixtureRoot, AName + '.dpr');
   LProject.BuilderValue := ABuilder;
   Result := LProject;
@@ -315,6 +324,135 @@ begin
   end;
 end;
 
+procedure BuildApprovalCases;
+var
+  LBuilder, LFirstBuilder: TTestBuilder;
+  LProject, LFirst: IOTAProject;
+  LOptions: TTestProjectOptions;
+  LProjectFixture: TTestProject;
+  LBase, LPlatform: TTestConfiguration;
+  LResult: TJSONObject;
+  LRejected: Boolean;
+  LExeCount: Integer;
+
+  procedure RequestCompile(const AGroup: Boolean; const AShouldDeny: Boolean);
+  var
+    LDenied: Boolean;
+    LItem: TJSONObject;
+  begin
+    LDenied := False;
+    try
+      if AGroup then
+        LItem := TDAIBuildService.CompileProjectGroup(True, True)
+      else
+        LItem := TDAIBuildService.CompileProject(LProject.FileName, False, True);
+      LItem.Free;
+    except
+      on E: EDAIAccessDenied do
+        LDenied := True;
+    end;
+    Check(LDenied = AShouldDeny, 'expected approval outcome');
+  end;
+
+begin
+  ResetFixture;
+  TDAIPermissionDialog.Reset;
+  LBuilder := TTestBuilder.Create;
+  LBuilder.Succeeded := True;
+  LProjectFixture := TTestProject.Create;
+  LProject := LProjectFixture;
+  LProjectFixture.FileNameValue := TPath.Combine(FixtureRoot, 'Guard.dpr');
+  LProjectFixture.BuilderValue := LBuilder;
+  LProjectFixture.ConfigurationValue := 'Debug';
+  LProjectFixture.PlatformValue := 'Win32';
+  LOptions := TTestProjectOptions.Create;
+  LProjectFixture.OptionsValue := LOptions;
+  TDAIOTA.TestProjects := [LProject];
+  LBase := TTestConfiguration.Create('Cfg_1', 'Debug', '', nil);
+  LOptions.ActiveConfigurationValue := LBase;
+  LPlatform := TTestConfiguration.Create('Cfg_1_Win32', 'Debug', 'Win32', LBase);
+  LOptions.ConfigurationsValue := [LOptions.ActiveConfigurationValue, LPlatform];
+  RequestCompile(False, True);
+  Check((Length(LBuilder.Calls) = 0) and (TDAIPermissionDialog.Calls = 0), 'Missing active platform prevents an unchecked build');
+  LBase.LinkPlatform('Win32', LPlatform);
+  LBase.Define('DCC_AdditionalSwitches', '-B -Q');
+  RequestCompile(False, False);
+  Check(TDAIPermissionDialog.Calls = 0, 'Simple self-contained flags use ordinary compile permission');
+  LBase.Define('DCC_AdditionalSwitches', '@untrusted.rsp');
+  RequestCompile(False, True);
+  Check((Length(LBuilder.Calls) = 1) and (TDAIPermissionDialog.Calls = 1), 'Inherited arguments stop the builder');
+  Check(TDAIPermissionDialog.Details.Contains('@untrusted.rsp') and TDAIPermissionDialog.Details.Contains('Win32') and
+    TDAIPermissionDialog.Details.Contains('Guard.dpr'), 'Prompt shows effective switches and active build target');
+  LPlatform.Define('DCC_AdditionalSwitches', '-Q', True);
+  TDAIPermissionDialog.Allow := True;
+  RequestCompile(False, False);
+  Check((Length(LBuilder.Calls) = 2) and (TDAIPermissionDialog.Calls = 2), 'Merged flags require one decision for this call');
+  TDAIPermissionDialog.Reset;
+  LFirstBuilder := TTestBuilder.Create;
+  LFirst := NewProject('Safe', LFirstBuilder);
+  TDAIOTA.TestProjects := [LFirst, LProject];
+  RequestCompile(True, True);
+  Check((Length(LFirstBuilder.Calls) = 0) and (Length(LBuilder.Calls) = 2), 'Veto of last group member blocks the first build');
+  TDAIPermissionDialog.Allow := True;
+  TDAIPermissionDialog.DuringPrompt :=
+    procedure
+    begin
+      LPlatform.Define('DCC_AdditionalSwitches', '-EChangedDuringConfirmation');
+    end;
+  RequestCompile(False, True);
+  Check(Length(LBuilder.Calls) = 2, 'Changed options cannot reuse approval');
+  TDAIPermissionDialog.Reset;
+  LPlatform.Define('DCC_AdditionalSwitches', '-Q');
+  LPlatform.Define('PreBuildEvent', 'echo isolated');
+  RequestCompile(False, True);
+  Check(TDAIPermissionDialog.Details.Contains('PreBuildEvent'), 'Events require approval independently of optional switches');
+  LPlatform.DefineNativeEffectiveValue('DCC_AdditionalSwitches', '@platform-override.rsp');
+  RequestCompile(False, True);
+  Check(TDAIPermissionDialog.Details.Contains('@platform-override.rsp'), 'Use the effective value supplied by the OTA');
+  TDAIPermissionDialog.Reset;
+  LRejected := False;
+  try
+    LResult := TDAIBuildService.RunProject(LProject.FileName, True, False);
+    LResult.Free;
+  except
+    on E: EDAIAccessDenied do
+      LRejected := True;
+  end;
+  Check(LRejected and (TDAIPermissionDialog.Calls = 1), 'Implicit debugger rebuild requires fresh approval');
+
+  TDAIPermissionDialog.Reset;
+  LExeCount := TDAIProcess.ExecuteCount;
+  LRejected := False;
+  try
+    LResult := TDAIBuildService.ExecuteMSBuild('', ['Example.dproj', '/verbosity:minimal'], FixtureRoot, 3000);
+    LResult.Free;
+  except
+    on E: EDAIAccessDenied do
+      LRejected := True;
+  end;
+  Check(LRejected and (TDAIProcess.ExecuteCount = LExeCount), 'Even ordinary MSBuild arguments cannot start a process after denial');
+  Check(TDAIPermissionDialog.Details.Contains('MSBuild.exe') and TDAIPermissionDialog.Details.Contains('Example.dproj') and
+    TDAIPermissionDialog.Details.Contains('CWD'), 'Full compiler identity and argument list shown');
+  LRejected := False;
+  try
+    LResult := TDAIBuildService.ExecuteDCC32(['@compiler.rsp', '-Q' + #10 + '-B'], '', 3000);
+    LResult.Free;
+  except
+    on E: EDAIAccessDenied do
+      LRejected := True;
+  end;
+  Check(LRejected and (TDAIProcess.ExecuteCount = LExeCount), 'DCC denial prevents process launch');
+  Check(TDAIPermissionDialog.Details.Contains('@compiler.rsp') and TDAIPermissionDialog.Details.Contains('-Q\u000A-B'),
+    'Direct switches and escaped line breaks appear in the confirmation');
+  TDAIPermissionDialog.Allow := True;
+  LResult := TDAIBuildService.ExecuteDCC32(['-Q', 'Path with spaces.dpr'], '', 3000);
+  LResult.Free;
+  Check((TDAIProcess.ExecuteCount = LExeCount + 1) and (TDAIPermissionDialog.Calls = 3), 'Direct invocation requires an individual decision');
+  Check(TDAIPermissionDialog.Details.Contains('Path with spaces.dpr') and TDAIPermissionDialog.Details.Contains('dcc32.exe'),
+    'DCC compiler and source with spaces shown');
+  TDAIPermissionDialog.Reset;
+end;
+
 procedure BlockingBuilderCase;
 var
   LBuilder: TTestBuilder;
@@ -384,6 +522,7 @@ begin
     Check(BorlandIDEServices = nil, 'isolated Build tests run without a live IDE host');
     FixtureRoot := TPath.Combine(TPath.GetDirectoryName(ParamStr(0)), 'VirtualWorkspaceNotCreated');
     Check(not TDirectory.Exists(FixtureRoot), 'synthetic workspace has no files to save or compile');
+    BuildApprovalCases;
     SingleProjectCases;
     OutputMacroCases;
     for LFullBuild in [False, True] do

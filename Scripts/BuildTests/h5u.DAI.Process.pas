@@ -8,6 +8,7 @@ uses
 type
   TDAIProcess = class sealed
   public
+    class var ExecuteCount: Integer;
     class function Execute(const AExecutable: string; const AArguments: TArray<string>;
       const AWorkingDirectory: string; const ATimeoutMs: Cardinal; const AOutputCodePage: Cardinal = 0): TDAIProcessResult; static;
     class function StartDetached(const AExecutable: string; const AArguments: TArray<string>;
@@ -26,7 +27,7 @@ class function TDAIProcess.Execute(const AExecutable: string; const AArguments: 
   const AWorkingDirectory: string; const ATimeoutMs: Cardinal; const AOutputCodePage: Cardinal): TDAIProcessResult;
 begin
   Result := Default(TDAIProcessResult);
-  raise EInvalidOperation.Create('External process execution is forbidden in isolated Build tests.');
+  Inc(ExecuteCount);
 end;
 
 class function TDAIProcess.StartDetached(const AExecutable: string; const AArguments: TArray<string>;
@@ -39,14 +40,12 @@ end;
 
 class function TDAIProcess.ResolveMSBuildExecutable(const ARequestedFileName: string): string;
 begin
-  Result := '';
-  raise EInvalidOperation.Create('External compiler resolution is forbidden in isolated Build tests.');
+  Result := 'C:\Fixture IDE\bin\MSBuild.exe';
 end;
 
 class function TDAIProcess.ResolveDCC32Executable: string;
 begin
-  Result := '';
-  raise EInvalidOperation.Create('External compiler resolution is forbidden in isolated Build tests.');
+  Result := 'C:\Fixture IDE\bin\dcc32.exe';
 end;
 
 end.

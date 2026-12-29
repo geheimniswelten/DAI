@@ -11,6 +11,7 @@ uses
   System.SysUtils,
   h5u.DAI.Consts,
   h5u.DAI.OTA.Files,
+  h5u.DAI.Permissions.FileGuard,
   h5u.DAI.OTA.Helpers,
   h5u.DAI.Settings,
   h5u.DAI.Types;
@@ -381,6 +382,31 @@ begin
   LTexts := TDAIFileService.ReadIndexFiles([TPath.Combine(ParamStr(1), 'Alias\Outside.pas')], 4096);
   Check(LTexts[0].ErrorText <> '', 'Index disk reads also reject a junction into foreign sources');
   Check(LTexts[0].Content = '', 'Rejected index junction reads expose no source content');
+  DAISetFollowDirectoryLinks(True);
+  try
+    LResult := TDAIFileService.DirectoryFiles(ParamStr(1), '*.pas', True, 5000, '', 'MARK_OUTSIDE');
+    try
+      Check(LResult.Count = 1, 'Trusted directory junction is included once');
+    finally
+      LResult.Free;
+    end;
+    LTexts := TDAIFileService.ReadIndexFiles([TPath.Combine(ParamStr(1), 'Alias\Outside.pas')], 4096);
+    Check(LTexts[0].Content = 'MARK_OUTSIDE', 'Index uses the same directory link option');
+    DAIRequireToolFile(TPath.Combine(ParamStr(1), 'Alias\New\NewUnit.pas'));
+    Check(SameText(DAIResolvedWorkspacePath(TPath.Combine(ParamStr(1), 'Alias\New\NewUnit.pas')),
+      TPath.Combine(TPath.GetDirectoryName(ParamStr(1)), 'Outside\New\NewUnit.pas')), 'New files resolve via their nearest existing parent');
+    ExpectFailure(procedure begin
+      DAIRequireSafePath(TPath.Combine(ParamStr(1), 'Alias\Demo.dai.permissions.json'));
+    end, EDAIAccessDenied, 'Reparse', 'Policy storage stays strict');
+    ExpectFailure(procedure begin
+      DAIRequireToolFile(TPath.Combine(ParamStr(1), 'Alias\Demo.dai.permissions.json'));
+    end, EDAIAccessDenied, 'Berechtigungen', 'Tool guard still rejects permission files');
+  finally
+    DAISetFollowDirectoryLinks(False);
+  end;
+  ExpectFailure(procedure begin
+    DAIRequireToolFile(TPath.Combine(ParamStr(1), 'Alias\New\NewUnit.pas'));
+  end, EDAIAccessDenied, 'Reparse', 'Switching off blocks new files through a directory link again');
 end;
 
 procedure CreateFixtures;
