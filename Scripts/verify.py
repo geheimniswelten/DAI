@@ -1062,7 +1062,7 @@ def supported_windows_property_text(dproj: str) -> str:
 
 
 def check_version_consistency(errors: list[str]) -> None:
-    expected = "1.2.44"
+    expected = "1.2.45"
     consts = read_project_text(SOURCE / "h5u.DAI.Consts.pas")
     dproj = read_project_text(PROJECTS / "DAI.dproj")
     test_client = read_project_text(ROOT / "Test-MCP.ps1")
@@ -1321,7 +1321,7 @@ def deliverable_files() -> list[Path]:
              if p.is_file() and local_artifacts.isdisjoint(p.relative_to(ROOT).parts) and p.suffix.lower() != ".pyc"]
     names = ("Projects/DAI.dpk", "Projects/DAI.dproj", "Projects/DAI.McpBridge.dpr", "Projects/DAI.McpBridge.dproj",
              "Projects/DAIProjectGroup.groupproj", "Test-MCP.ps1", ".gitignore",
-             "Register-DAI.cmd", "Install-GitHub-CLI.cmd",
+             "Register-DAI.cmd", "Install-GitHub-CLI.cmd", "RELEASE.cmd", "RELEASE.config.cmd",
              "README.md", "CHANGELOG.md", "FINAL_VERIFICATION.md", "PORT_RESERVATION.md", "GETIT_COMPARISON.txt", "OPENTOOLSAPI_CODE_INSIGHT.md")
     files.extend(ROOT / name for name in names if (ROOT / name).is_file())
     return files

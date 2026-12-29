@@ -62,6 +62,7 @@ dir /b /a-d /o-d "%PREVIEW_MASK%" 2>nul
 
 rem INFO: version="1.2.3-0001". JSON: version aus package.json.
 set "DEFAULT_VERSION="
+if /i "%VERSION_FORMAT%"=="delphi" for /f "delims=" %%V in ('powershell.exe -NoProfile -ExecutionPolicy Bypass -Command ". .\BuildHelper\Build.Release.ps1; Get-DAIReleaseVersion"') do set "DEFAULT_VERSION=%%V"
 if /i "%VERSION_FORMAT%"=="info" if exist "%VERSION_FILE%" for /f "tokens=2 delims==" %%V in ('findstr /b /c:"version=" "%VERSION_FILE%"') do set "DEFAULT_VERSION=%%V"
 if defined DEFAULT_VERSION set "DEFAULT_VERSION=%DEFAULT_VERSION:"=%"
 if /i "%VERSION_FORMAT%"=="json" if exist "%VERSION_FILE%" for /f "delims=" %%V in ('powershell.exe -NoProfile -Command "(ConvertFrom-Json -InputObject ([IO.File]::ReadAllText($env:VERSION_FILE))).version"') do set "DEFAULT_VERSION=%%V"
@@ -91,7 +92,7 @@ goto :assets_ready
 echo Keine fertige Datei fuer Version %VERSION% gefunden.
 echo Erwartet: %ASSET_FILES%
 echo RELEASE.cmd erstellt keine Release-Dateien.
-echo Bitte die erwartete Datei zuerst gemaess Projektanleitung erzeugen.
+echo Bitte zuerst Build+Register.cmd mit B, A oder N ausfuehren.
 if exist "%~dp0build.cmd" echo Bitte dazu build.cmd selbst ausfuehren.
 if exist "%~dp0SIGN.cmd" echo Falls noetig, eine noch fehlende Signierung mit SIGN.cmd abschliessen.
 :version_retry
@@ -105,11 +106,7 @@ goto :version_prompt
 set "NOTES_TEMP_FILE="
 if not defined NOTES_TEMPLATE_FILE goto :notes_input
 if not exist "%NOTES_TEMPLATE_FILE%" (echo Release-Textdatei fehlt: "%NOTES_TEMPLATE_FILE%" & exit /b 1)
-set "NOTES_FILE=%NOTES_TEMPLATE_FILE%"
-echo.
-echo Release Notes aus "%NOTES_FILE%":
-type "%NOTES_FILE%" || exit /b 1
-goto :notes_file_ready
+goto :notes_ready
 
 :notes_input
 set "NOTES=%NOTES_DEFAULT%"
@@ -122,9 +119,10 @@ if not defined NOTES set "NOTES=%NOTES_DEFAULT%"
 rem Notes werden ueber die Umgebung gelesen, auch bei Sonderzeichen wie ^&.
 set "NOTES_FILE=%TEMP%\github-release-%RANDOM%-%RANDOM%.txt"
 set "NOTES_TEMP_FILE=%NOTES_FILE%"
-powershell.exe -NoProfile -Command "[IO.File]::WriteAllText($env:NOTES_FILE, $env:NOTES, [Text.UTF8Encoding]::new($false))" || exit /b 1
-
-:notes_file_ready
+echo.
+echo Release Notes:
+powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "$ErrorActionPreference='Stop'; . .\BuildHelper\Build.Release.ps1; Write-DAIReleaseNotes -ArchivePath $env:ASSET_FILES -OutputPath $env:NOTES_FILE -Text $env:NOTES -TemplateFile $env:NOTES_TEMPLATE_FILE"
+if errorlevel 1 exit /b 1
 echo.
 echo Repository: %REPO%
 echo Tag: %TAG%

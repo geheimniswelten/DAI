@@ -28,7 +28,7 @@ function Extract-One([string]$pattern, [string]$description, [string]$content = 
 # Keep production parsing, context binding, dispatch and schemas unchanged.
 # Replace only final SDK services, permission authority and transport context inference.
 $helpers = @()
-foreach ($helperName in @('JsonObjectFromText', 'AddTool', 'StrictArgumentString', 'RequiredArgumentString',
+foreach ($helperName in @('JsonObjectFromText', 'AddTool', 'StrictArgumentString', 'RequiredArgumentString', 'CheckedAction',
     'StrictArgumentInteger', 'StrictArgumentBoolean', 'ArgumentUInt32', 'RequirePermission', 'RequireFileReadPermission', 'CursorFileContext', 'EvaluationArguments')) {
     $helperSource = if ($helperName -in @('JsonObjectFromText', 'AddTool')) { $catalogText } else { $sourceText }
     $helpers += Extract-One "(?<body>^(?:function|procedure) $helperName\(.*?^end;\r?\n)" $helperName $helperSource

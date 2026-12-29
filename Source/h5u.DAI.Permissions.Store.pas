@@ -6,6 +6,17 @@ uses
   h5u.DAI.Types;
 
 type
+  TDAIConfirmPolicy = function(const AScope, ADetails: string): Boolean;
+
+function DAIPolicyRoot(const AProfile: string): string;
+function DAIPolicyTrusted(const AProfile, AScope, AContent, ADetails: string; const ACanAsk: Boolean = True): Boolean;
+procedure DAISealPolicy(const AProfile, AScope, AContent: string);
+procedure DAIRetryPolicyReview;
+
+var
+  DAIConfirmPolicy: TDAIConfirmPolicy;
+
+type
   TDAIPermissionStore = class sealed
   public
     class function GetLevel(const ACategory: TDAIPermissionCategory; const AProjectFileName: string): TDAIPermissionLevel; static;
@@ -23,6 +34,9 @@ implementation
 uses
   System.Classes,
   System.JSON,
+  System.Hash,
+  System.StrUtils,
+  System.Generics.Collections,
   System.IOUtils,
   System.SysUtils,
   System.Win.Registry,
@@ -30,24 +44,14 @@ uses
   h5u.DAI.Permissions.FileGuard,
   h5u.DAI.Settings;
 
-function ReadJsonObject(const AFileName: string): TJSONObject;
-var
-  LJson: TJSONValue;
-begin
-  Result := nil;
-  if not TFile.Exists(AFileName) then
-    Exit;
+{$I DAI.Permissions.Trust.inc}
 
-  try
-    DAIRequireSafePath(AFileName);
-    LJson := TJSONObject.ParseJSONValue(TFile.ReadAllText(AFileName, TEncoding.UTF8));
-    if LJson is TJSONObject then
-      Result := TJSONObject(LJson)
-    else
-      LJson.Free;
-  except
-    Result := nil;
-  end;
+function DAIPolicyRoot(const AProfile: string): string;
+begin
+  // Keep the entire trust store outside BDS (including alternate IDE registry profiles).
+  if AProfile.StartsWith('Software\DAI\PermissionOptionsTests\') or AProfile.StartsWith('Software\DAI\ProjectGroupTests\') then
+    Exit(AProfile);
+  Result := 'Software\DelphiAI\DAI';
 end;
 
 function PolicyVersion(const ARoot: TJSONObject): Integer;
@@ -59,6 +63,121 @@ begin
   if LValue is TJSONNumber then
     if not TryStrToInt(LValue.Value, Result) then
       Result := -1;
+end;
+
+function UniqueKeys(const AObject: TJSONObject): Boolean;
+var
+  LNames: TStringList;
+  LPair: TJSONPair;
+begin
+  LNames := TStringList.Create;
+  try
+    LNames.Sorted := True;
+    for LPair in AObject do
+    begin
+      if LNames.IndexOf(LPair.JsonString.Value) >= 0 then
+        Exit(False);
+      LNames.Add(LPair.JsonString.Value);
+    end;
+    Result := True;
+  finally
+    LNames.Free;
+  end;
+end;
+
+function DescribePolicy(const ARoot: TJSONObject; out ADetails: string): Boolean;
+var
+  LPermissions: TJSONObject;
+  LCategory: TDAIPermissionCategory;
+  LValue, LItem: TJSONValue;
+  LLevel: TDAIPermissionLevel;
+begin
+  Result := False;
+  ADetails := '';
+  if not UniqueKeys(ARoot) or (PolicyVersion(ARoot) <> 2) or not (ARoot.GetValue('permissions') is TJSONObject) then
+    Exit;
+  LPermissions := TJSONObject(ARoot.GetValue('permissions'));
+  if not UniqueKeys(LPermissions) then
+    Exit;
+  for LCategory in [pcProjectRead, pcProjectWrite, pcCompile, pcExecute] do
+  begin
+    LValue := LPermissions.GetValue(DAIPermissionCategoryKey(LCategory));
+    ADetails := ADetails + DAIPermissionCategoryName(LCategory) + ' = ';
+    if not Assigned(LValue) then
+      ADetails := ADetails + 'global'
+    else
+    begin
+      if not (LValue is TJSONString) or not MatchText(LValue.Value, ['ask', 'never', 'always']) then
+        Exit;
+      LLevel := DAIPermissionLevelFromKey(LValue.Value);
+      ADetails := ADetails + DAIPermissionLevelName(LLevel);
+      if LLevel = plAlways then
+        ADetails := ADetails + ' (!)';
+    end;
+    ADetails := ADetails + sLineBreak;
+  end;
+  LValue := ARoot.GetValue('permission_group');
+  if Assigned(LValue) then
+  begin
+    if not (LValue is TJSONString) then
+      Exit;
+    ADetails := ADetails + 'permission_group = ' + LValue.ToJSON + sLineBreak;
+  end;
+  LValue := ARoot.GetValue('ignored_group_checks');
+  if Assigned(LValue) then
+  begin
+    if not (LValue is TJSONArray) then
+      Exit;
+    for LItem in TJSONArray(LValue) do
+      if not (LItem is TJSONString) then
+        Exit;
+    ADetails := ADetails + 'ignored_group_checks = ' + LValue.ToJSON;
+  end;
+  Result := True;
+end;
+
+function ProjectScope(const AFileName: string): string;
+begin
+  Result := 'Projekt / Gruppe ' + TPath.GetFullPath(AFileName);
+end;
+
+function ReadJsonObject(const AFileName: string): TJSONObject;
+var
+  LJson: TJSONValue;
+  LDetails, LText: string;
+begin
+  Result := nil;
+  if (AFileName = '') or not TFile.Exists(AFileName) then
+    Exit;
+  LJson := nil;
+  try
+    try
+      DAIRequireSafePath(AFileName);
+      LText := TFile.ReadAllText(AFileName, TEncoding.UTF8);
+      LJson := TJSONObject.ParseJSONValue(LText);
+      if not (LJson is TJSONObject) then
+        Exit;
+      if not UniqueKeys(TJSONObject(LJson)) then
+        Exit;
+      // V1 is never applied. Its permissions are discarded on explicit migration.
+      if PolicyVersion(TJSONObject(LJson)) <> 1 then
+      begin
+        if not DescribePolicy(TJSONObject(LJson), LDetails) then
+          Exit;
+        if not DAIPolicyTrusted(DAIPolicyRoot(TDAISettings.Instance.RegistryRoot), ProjectScope(AFileName), LJson.ToJSON, LDetails) then
+          Exit;
+        DAIRequireSafePath(AFileName);
+        if TFile.ReadAllText(AFileName, TEncoding.UTF8) <> LText then
+          Exit;
+      end;
+      Result := TJSONObject(LJson);
+      LJson := nil;
+    finally
+      LJson.Free;
+    end;
+  except
+    Result := nil;
+  end;
 end;
 
 function ReadProjectLevel(const ACategory: TDAIPermissionCategory; const AProjectFileName: string; out AFound: Boolean): TDAIPermissionLevel;
@@ -80,11 +199,7 @@ begin
   try
     if not Assigned(LRoot) then
       Exit;
-    if PolicyVersion(LRoot) = 1 then
-    begin
-      AFound := False;
-      Exit;
-    end;
+    // A legacy sidecar also masks global grants until explicit migration.
     if PolicyVersion(LRoot) <> 2 then
       Exit;
     LJsonValue := LRoot.GetValue('permissions');
@@ -104,22 +219,119 @@ begin
   end;
 end;
 
-function ReadGlobalLevel(const ACategory: TDAIPermissionCategory): TDAIPermissionLevel;
-var
-  LKey: string;
-  LRegistry: TRegistry;
+function GlobalScope: string;
 begin
-  Result := plAsk;
-  LKey := TDAISettings.Instance.RegistryRoot + '\PermissionsV2';
-  LRegistry := TRegistry.Create(KEY_READ);
+  Result := 'HKCU\' + DAIPolicyRoot(TDAISettings.Instance.RegistryRoot) + '\PermissionsV2';
+end;
+
+function GlobalSnapshot(const ARegistry: TRegistry; const ACategory: TDAIPermissionCategory; const AReplacement: string; out ALevel: TDAIPermissionLevel; out ADetails: string): string;
+var
+  LCategory: TDAIPermissionCategory;
+  LKey, LValue: string;
+  LLevel: TDAIPermissionLevel;
+begin
+  ALevel := plAsk;
+  ADetails := '';
+  Result := '';
+  for LCategory := pcIDEOptions to pcExecute do
+  begin
+    LKey := DAIPermissionCategoryKey(LCategory);
+    if (ACategory = LCategory) and (AReplacement <> '') then
+      LValue := AReplacement
+    else if ARegistry.ValueExists(LKey) then
+      LValue := ARegistry.ReadString(LKey)
+    else
+      Continue;
+    if not MatchText(LValue, ['never', 'ask', 'always']) then
+      raise EInvalidOperation.Create('Ungültige globale DAI-Berechtigung für ' + LKey);
+    LLevel := DAIPermissionLevelFromKey(LValue);
+    if ACategory = LCategory then
+      ALevel := LLevel;
+    Result := Result + LKey + '=' + LValue + sLineBreak;
+    ADetails := ADetails + DAIPermissionCategoryName(LCategory) + ' = ' + DAIPermissionLevelName(LLevel);
+    if LLevel = plAlways then
+      ADetails := ADetails + ' (!)';
+    ADetails := ADetails + sLineBreak;
+  end;
+end;
+
+procedure ImportLegacyGlobals;
+var
+  LRegistry: TRegistry;
+  LProfile, LRoot, LSource, LSnapshot, LDetails, LNew: string;
+  LLevel: TDAIPermissionLevel;
+  LCategory: TDAIPermissionCategory;
+  LValues: array[TDAIPermissionCategory] of string;
+begin
+  LProfile := TDAISettings.Instance.RegistryRoot;
+  LRoot := DAIPolicyRoot(LProfile);
+  if SameText(LProfile, LRoot) or (GetCurrentThreadID <> MainThreadID) then
+    Exit;
+  LSource := LProfile + '\PermissionsV2';
+  LRegistry := TRegistry.Create(KEY_READ or KEY_WRITE);
   try
     LRegistry.RootKey := HKEY_CURRENT_USER;
-    if not LRegistry.OpenKeyReadOnly(LKey) then
+    if not LRegistry.OpenKeyReadOnly(LSource) then
       Exit;
-    if LRegistry.ValueExists(DAIPermissionCategoryKey(ACategory)) then
-      Result := DAIPermissionLevelFromKey(LRegistry.ReadString(DAIPermissionCategoryKey(ACategory)));
-    if not (Result in [plNever, plAsk, plAlways]) then
+    LSnapshot := GlobalSnapshot(LRegistry, pcIDEOptions, '', LLevel, LDetails);
+    if LSnapshot = '' then
+      Exit;
+    if not DAIPolicyTrusted(LRoot, 'HKCU\' + LSource + ' → ' + GlobalScope, LSnapshot, LDetails) then
+      Exit;
+    for LCategory := pcIDEOptions to pcExecute do
+      if LRegistry.ValueExists(DAIPermissionCategoryKey(LCategory)) then
+        LValues[LCategory] := LRegistry.ReadString(DAIPermissionCategoryKey(LCategory));
+    if GlobalSnapshot(LRegistry, pcIDEOptions, '', LLevel, LDetails) <> LSnapshot then
+      Exit;
+    LRegistry.CloseKey;
+    LRegistry.Access := KEY_READ or KEY_WRITE;
+    if not LRegistry.OpenKey(LRoot + '\PermissionsV2', True) then
+      RaiseLastOSError;
+    if GlobalSnapshot(LRegistry, pcIDEOptions, '', LLevel, LDetails) <> '' then
+      Exit;
+    for LCategory := pcIDEOptions to pcExecute do
+      if LValues[LCategory] <> '' then
+        LRegistry.WriteString(DAIPermissionCategoryKey(LCategory), LValues[LCategory]);
+    LNew := GlobalSnapshot(LRegistry, pcIDEOptions, '', LLevel, LDetails);
+    if LNew = LSnapshot then
+      DAISealPolicy(LRoot, GlobalScope, LSnapshot);
+  finally
+    LRegistry.Free;
+  end;
+end;
+
+function ReadGlobalLevel(const ACategory: TDAIPermissionCategory): TDAIPermissionLevel;
+var
+  LRegistry: TRegistry;
+  LContent, LDetails, LRechecked: string;
+  LLevel: TDAIPermissionLevel;
+begin
+  Result := plAsk;
+  LRegistry := TRegistry.Create(KEY_READ);
+  try
+    try
+      LRegistry.RootKey := HKEY_CURRENT_USER;
+      LContent := '';
+      if LRegistry.OpenKeyReadOnly(DAIPolicyRoot(TDAISettings.Instance.RegistryRoot) + '\PermissionsV2') then
+        LContent := GlobalSnapshot(LRegistry, ACategory, '', LLevel, LDetails);
+      if LContent = '' then
+      begin
+        LRegistry.CloseKey;
+        ImportLegacyGlobals;
+        if not LRegistry.OpenKeyReadOnly(DAIPolicyRoot(TDAISettings.Instance.RegistryRoot) + '\PermissionsV2') then
+          Exit;
+        LContent := GlobalSnapshot(LRegistry, ACategory, '', LLevel, LDetails);
+      end;
+      if LContent = '' then
+        Exit;
+      if not DAIPolicyTrusted(DAIPolicyRoot(TDAISettings.Instance.RegistryRoot), GlobalScope, LContent, LDetails) then
+        Exit;
+      LRechecked := GlobalSnapshot(LRegistry, ACategory, '', LLevel, LDetails);
+      if LRechecked = LContent then
+        Result := LLevel;
+    except
       Result := plAsk;
+    end;
   finally
     LRegistry.Free;
   end;
@@ -127,27 +339,41 @@ end;
 
 procedure WriteGlobalLevel(const ACategory: TDAIPermissionCategory; const ALevel: TDAIPermissionLevel);
 var
-  LKey: string;
   LRegistry: TRegistry;
+  LContent, LDetails, LNew, LValue: string;
+  LLevel: TDAIPermissionLevel;
 begin
-  LKey := TDAISettings.Instance.RegistryRoot + '\PermissionsV2';
   LRegistry := TRegistry.Create(KEY_READ or KEY_WRITE);
   try
     LRegistry.RootKey := HKEY_CURRENT_USER;
-    if not LRegistry.OpenKey(LKey, True) then
+    if not LRegistry.OpenKey(DAIPolicyRoot(TDAISettings.Instance.RegistryRoot) + '\PermissionsV2', True) then
       RaiseLastOSError;
-    LRegistry.WriteString(DAIPermissionCategoryKey(ACategory), DAIPermissionLevelKey(ALevel));
+    LContent := GlobalSnapshot(LRegistry, ACategory, '', LLevel, LDetails);
+    if LContent <> '' then
+      if not DAIPolicyTrusted(DAIPolicyRoot(TDAISettings.Instance.RegistryRoot), GlobalScope, LContent, LDetails) then
+        raise EInvalidOperation.Create('Zuerst die globalen Berechtigungen in den DAI-Optionen prüfen.');
+    LValue := DAIPermissionLevelKey(ALevel);
+    LNew := GlobalSnapshot(LRegistry, ACategory, LValue, LLevel, LDetails);
+    if LContent <> GlobalSnapshot(LRegistry, ACategory, '', LLevel, LDetails) then
+      raise EInvalidOperation.Create('Die globalen Berechtigungen wurden zwischenzeitlich geändert.');
+    LRegistry.WriteString(DAIPermissionCategoryKey(ACategory), LValue);
+    DAISealPolicy(DAIPolicyRoot(TDAISettings.Instance.RegistryRoot), GlobalScope, LNew);
   finally
     LRegistry.Free;
   end;
 end;
 
 procedure SaveProjectPolicy(const AFileName: string; const ARoot: TJSONObject);
+var
+  LDetails: string;
 begin
+  if not DescribePolicy(ARoot, LDetails) then
+    raise EInvalidOperation.Create('Ungültige Berechtigungen können nicht bestätigt werden.');
   // Only the permission UI may update the sidecar. A redirected path must
   // never turn that decision into a write to an unrelated file.
   DAIRequireSafePath(AFileName);
   TFile.WriteAllText(AFileName, ARoot.Format(2), TEncoding.UTF8);
+  DAISealPolicy(DAIPolicyRoot(TDAISettings.Instance.RegistryRoot), ProjectScope(AFileName), ARoot.ToJSON);
 end;
 
 procedure WriteProjectLevel(const ACategory: TDAIPermissionCategory; const AProjectFileName: string; const ALevel: TDAIPermissionLevel);
@@ -174,7 +400,11 @@ begin
     if not (PolicyVersion(LRoot) in [1, 2]) then
       raise EInvalidOperation.Create('Die Version der Projekt-Berechtigungsdatei wird nicht unterstützt.');
     if PolicyVersion(LRoot) = 1 then
+    begin
       LRoot.RemovePair('permissions').Free;
+      LRoot.RemovePair('permission_group').Free;
+      LRoot.RemovePair('ignored_group_checks').Free;
+    end;
     LRoot.RemovePair('version').Free;
     LRoot.AddPair('version', TJSONNumber.Create(2));
 
@@ -402,5 +632,11 @@ begin
   else
     WriteProjectLevel(ACategory, AProjectFileName, LPersistedLevel);
 end;
+
+initialization
+  GDeclined := TDictionary<string, string>.Create;
+
+finalization
+  GDeclined.Free;
 
 end.

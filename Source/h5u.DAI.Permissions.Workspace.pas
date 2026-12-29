@@ -3,7 +3,7 @@
 interface
 
 type
-  // Empty owner = IDE profile. All other owners are absolute project/group
+  // Empty owner = global rule for this Windows user. All other owners are absolute project/group
   // filenames, never a project caption or an implicit IDE group name.
   TDAIWorkspaceRule = record
     ParentLevels: Integer;
@@ -41,6 +41,7 @@ uses
   Winapi.Windows,
   h5u.DAI.Localization,
   h5u.DAI.Permissions.FileGuard,
+  h5u.DAI.Permissions.Store,
   h5u.DAI.Settings,
   h5u.DAI.Types;
 
@@ -191,9 +192,13 @@ begin
   end;
 end;
 
-// Keep path grants local to the Windows user and Delphi profile. Until project
-// files are authenticated, a checkout must not be able to supply additional roots.
+// Keep grants outside a checkout, shared across the user's Delphi installations.
 function WorkspaceKey: string;
+begin
+  Result := DAIPolicyRoot(TDAISettings.Instance.RegistryRoot) + '\PermissionsV2\Workspace';
+end;
+
+function LegacyWorkspaceKey: string;
 begin
   Result := TDAISettings.Instance.RegistryRoot + '\PermissionsV2\Workspace';
 end;
@@ -205,41 +210,158 @@ begin
   Result := 'Scope_' + THashSHA2.GetHashString(TDAIWorkspace.OwnerPath(AOwner).ToUpperInvariant);
 end;
 
-class function TDAIWorkspace.Load(const AOwner: string): TDAIWorkspaceRule;
+function WorkspaceScope(const AOwner: string; const AGroup: Boolean): string;
+begin
+  if AGroup then
+    Result := 'Workspace / Group / '
+  else
+    Result := 'Workspace / ';
+  Result := Result + TDAIWorkspace.OwnerPath(AOwner).ToUpperInvariant;
+end;
+
+function ReadWorkspaceValue(const AName: string; out ASnapshot: string; out ALegacy: Boolean): Boolean;
 var
   LRegistry: TRegistry;
-  LName: string;
+begin
+  ASnapshot := '';
+  ALegacy := False;
+  LRegistry := TRegistry.Create(KEY_READ);
+  try
+    LRegistry.RootKey := HKEY_CURRENT_USER;
+    if not LRegistry.OpenKeyReadOnly(WorkspaceKey) or not LRegistry.ValueExists(AName) then
+    begin
+      if SameText(WorkspaceKey, LegacyWorkspaceKey) then
+        Exit(False);
+      ALegacy := True;
+      // TRegistry treats an HKCU path as relative to the currently open key.
+      LRegistry.CloseKey;
+      if not LRegistry.OpenKeyReadOnly(LegacyWorkspaceKey) or not LRegistry.ValueExists(AName) then
+        Exit(False);
+    end;
+    // A damaged shared value still occupies its slot. Never substitute a legacy grant.
+    Result := True;
+    if (LRegistry.GetDataType(AName) <> rdString) or (LRegistry.GetDataSize(AName) > 131074) then
+      Exit;
+    ASnapshot := LRegistry.ReadString(AName);
+    if LRegistry.GetDataSize(AName) <> (Length(ASnapshot) + 1) * SizeOf(Char) then
+      ASnapshot := '';
+  finally
+    LRegistry.Free;
+  end;
+end;
+
+function TrustWorkspaceValue(const AName, AScope, ASnapshot, AContent, ADetails: string; const ALegacy: Boolean): Boolean;
+var
+  LRegistry: TRegistry;
+  LRoot, LSource, LCurrent: string;
+  LLegacy: Boolean;
+begin
+  Result := False;
+  LRoot := DAIPolicyRoot(TDAISettings.Instance.RegistryRoot);
+  LSource := AScope;
+  if ALegacy then
+    LSource := AScope + ' / ' + LegacyWorkspaceKey;
+  if not DAIPolicyTrusted(LRoot, LSource, AContent, ADetails) then
+    Exit;
+  if not ReadWorkspaceValue(AName, LCurrent, LLegacy) or (LLegacy <> ALegacy) or (LCurrent <> ASnapshot) then
+    Exit;
+  if not ALegacy then
+    Exit(True);
+
+  // The dialog may have been open while another IDE created a shared rule.
+  LRegistry := TRegistry.Create(KEY_READ or KEY_WRITE);
+  try
+    LRegistry.RootKey := HKEY_CURRENT_USER;
+    if not LRegistry.OpenKey(WorkspaceKey, True) or LRegistry.ValueExists(AName) then
+      Exit;
+    LRegistry.WriteString(AName, ASnapshot);
+    DAISealPolicy(LRoot, AScope, AContent);
+    Result := LRegistry.ReadString(AName) = ASnapshot;
+  finally
+    LRegistry.Free;
+  end;
+end;
+
+function ParseWorkspaceRule(const AOwner, ASnapshot: string; out ARule: TDAIWorkspaceRule): Boolean;
+var
   LValue: TJSONValue;
+  LObject: TJSONObject;
+begin
+  Result := False;
+  ARule := Default(TDAIWorkspaceRule);
+  LValue := TJSONObject.ParseJSONValue(ASnapshot);
+  try
+    if not (LValue is TJSONObject) then
+      Exit;
+    LObject := TJSONObject(LValue);
+    // Requiring all four distinct, correctly typed keys also excludes duplicates.
+    if (LObject.Count <> 4) or not (LObject.GetValue('owner') is TJSONString) or not (LObject.GetValue('parents') is TJSONNumber) or
+      not (LObject.GetValue('directories') is TJSONString) or not (LObject.GetValue('default') is TJSONBool) then
+      Exit;
+    if not SameText(LObject.GetValue('owner').Value, TDAIWorkspace.OwnerPath(AOwner)) then
+      Exit;
+    if not TryStrToInt(LObject.GetValue('parents').Value, ARule.ParentLevels) then
+      Exit;
+    ARule.Directories := LObject.GetValue('directories').Value;
+    if ARule.Directories.Contains(#0) then
+      Exit;
+    ARule.IncludeDefault := LObject.GetValue<Boolean>('default');
+    Result := (AOwner = '') or not ARule.IncludeDefault;
+  finally
+    LValue.Free;
+  end;
+end;
+
+function WorkspaceContent(const AOwner, ASnapshot: string; const ARule: TDAIWorkspaceRule; out ADetails: string): string;
+var
+  LRoot: string;
+begin
+  // Bind the resolved directories too. A changed environment variable must not redirect an approved grant.
+  Result := IntToStr(Length(ASnapshot)) + ':' + ASnapshot;
+  ADetails := DAIText('Verzeichnisfreigaben', 'Directory grants', 'Dossiers autorisés', '許可するディレクトリ') + sLineBreak;
+  if AOwner = '' then
+    ADetails := ADetails + DAIText('Alle Delphi-Profile dieses Benutzers', 'All Delphi profiles of this user',
+      'Tous les profils Delphi de cet utilisateur', 'このユーザーのすべての Delphi プロファイル')
+  else
+    ADetails := ADetails + TDAIWorkspace.OwnerPath(AOwner);
+  for LRoot in ARule.Roots(AOwner) do
+  begin
+    DAIRequireWorkspacePath(LRoot, DAIFollowDirectoryLinks);
+    if TFile.Exists(LRoot) then
+      raise DirectoryError(LRoot);
+    Result := Result + IntToStr(Length(LRoot)) + ':' + LRoot;
+    ADetails := ADetails + sLineBreak + '  ' + LRoot;
+  end;
+end;
+
+class function TDAIWorkspace.Load(const AOwner: string): TDAIWorkspaceRule;
+var
+  LName, LSnapshot, LDetails, LContent: string;
+  LLegacy: Boolean;
   LRule: TDAIWorkspaceRule;
 begin
   Result := Default(TDAIWorkspaceRule);
   LName := ValueName(AOwner);
-  LRegistry := TRegistry.Create(KEY_READ);
   try
-    LRegistry.RootKey := HKEY_CURRENT_USER;
-    if not LRegistry.OpenKeyReadOnly(WorkspaceKey) or not LRegistry.ValueExists(LName) then
+    if not ReadWorkspaceValue(LName, LSnapshot, LLegacy) then
     begin
       Result.IncludeDefault := AOwner = '';
       Exit;
     end;
-    LValue := TJSONObject.ParseJSONValue(LRegistry.ReadString(LName));
-    try
-      if not (LValue is TJSONObject) then
-        Exit;
-      if not SameText(LValue.GetValue<string>('owner', '#invalid'), OwnerPath(AOwner)) then
-        Exit;
-      LRule := Default(TDAIWorkspaceRule);
-      LRule.ParentLevels := LValue.GetValue<Integer>('parents', -1);
-      if (LRule.ParentLevels < 0) or (LRule.ParentLevels > 2) or ((AOwner = '') and (LRule.ParentLevels <> 0)) then
-        Exit;
-      LRule.Directories := LValue.GetValue<string>('directories', '');
-      LRule.IncludeDefault := (AOwner = '') and LValue.GetValue<Boolean>('default', False);
+    if not ParseWorkspaceRule(AOwner, LSnapshot, LRule) then
+      Exit;
+    LContent := WorkspaceContent(AOwner, LSnapshot, LRule, LDetails);
+    if not TrustWorkspaceValue(LName, WorkspaceScope(AOwner, False), LSnapshot, LContent, LDetails, LLegacy) then
+      Exit;
+    if LContent = WorkspaceContent(AOwner, LSnapshot, LRule, LDetails) then
       Result := LRule;
-    finally
-      LValue.Free;
-    end;
-  finally
-    LRegistry.Free;
+  except
+    on EArgumentException do
+      Exit;
+    on EDAIAccessDenied do
+      Exit;
+    on ERegistryException do
+      Exit;
   end;
 end;
 
@@ -259,28 +381,41 @@ class procedure TDAIWorkspace.Save(const AOwner: string; const ARule: TDAIWorksp
 var
   LRegistry: TRegistry;
   LObject: TJSONObject;
-  LName: string;
+  LName, LSnapshot, LCurrent, LContent, LDetails: string;
+  LLegacy: Boolean;
+  LPrevious: TDAIWorkspaceRule;
 begin
   Validate(AOwner, ARule, DAIFollowDirectoryLinks);
   LName := ValueName(AOwner);
+  if ReadWorkspaceValue(LName, LSnapshot, LLegacy) then
+  begin
+    if not ParseWorkspaceRule(AOwner, LSnapshot, LPrevious) then
+      raise EInvalidOperation.Create('Ungültige Verzeichnisfreigaben werden nicht überschrieben.');
+    LContent := WorkspaceContent(AOwner, LSnapshot, LPrevious, LDetails);
+    if not TrustWorkspaceValue(LName, WorkspaceScope(AOwner, False), LSnapshot, LContent, LDetails, LLegacy) then
+      raise EInvalidOperation.Create('Zuerst die Verzeichnisfreigaben in den DAI-Optionen prüfen.');
+  end;
   LRegistry := TRegistry.Create(KEY_READ or KEY_WRITE);
   try
     LRegistry.RootKey := HKEY_CURRENT_USER;
     if not LRegistry.OpenKey(WorkspaceKey, True) then
       RaiseLastOSError;
-    if (ARule.ParentLevels = 0) and (Trim(ARule.Directories) = '') and ((AOwner <> '') or ARule.IncludeDefault) then
-    begin
-      if LRegistry.ValueExists(LName) and not LRegistry.DeleteValue(LName) then
-        RaiseLastOSError;
-      Exit;
-    end;
+    LCurrent := '';
+    if LRegistry.ValueExists(LName) then
+      LCurrent := LRegistry.ReadString(LName);
+    if LCurrent <> LSnapshot then
+      raise EInvalidOperation.Create('Die Verzeichnisfreigaben wurden zwischenzeitlich geändert.');
+    // Persist an explicit reset as well, so legacy grants cannot return after reopening.
     LObject := TJSONObject.Create;
     try
       LObject.AddPair('owner', OwnerPath(AOwner));
       LObject.AddPair('parents', TJSONNumber.Create(ARule.ParentLevels));
       LObject.AddPair('directories', ARule.Directories);
       LObject.AddPair('default', TJSONBool.Create((AOwner = '') and ARule.IncludeDefault));
-      LRegistry.WriteString(LName, LObject.ToJSON);
+      LSnapshot := LObject.ToJSON;
+      LContent := WorkspaceContent(AOwner, LSnapshot, ARule, LDetails);
+      LRegistry.WriteString(LName, LSnapshot);
+      DAISealPolicy(DAIPolicyRoot(TDAISettings.Instance.RegistryRoot), WorkspaceScope(AOwner, False), LContent);
     finally
       LObject.Free;
     end;
@@ -309,41 +444,73 @@ begin
   end;
 end;
 
+function CheckedGroup(const AGroup: string): string;
+begin
+  if not TDAIWorkspace.IsAbsolute(AGroup) or not DAIIsGroupFile(AGroup) then
+    raise DirectoryError(AGroup);
+  Result := NormalDirectory(AGroup);
+  if not SameText(AGroup, Result) then
+    raise DirectoryError(AGroup);
+end;
+
 class function TDAIWorkspace.FirstGroup(const AProject: string): string;
 var
-  LRegistry: TRegistry;
-  LName: string;
+  LName, LProject, LGroup, LDetails: string;
+  LLegacy: Boolean;
 begin
   Result := '';
   if not IsAbsolute(AProject) or DAIIsGroupFile(AProject) then
     Exit;
-  LRegistry := TRegistry.Create(KEY_READ);
   try
-    LRegistry.RootKey := HKEY_CURRENT_USER;
-    LName := 'Group_' + ValueName(AProject);
-    if LRegistry.OpenKeyReadOnly(WorkspaceKey) and LRegistry.ValueExists(LName) then
-      Result := LRegistry.ReadString(LName);
-  finally
-    LRegistry.Free;
+    LProject := OwnerPath(AProject);
+    LName := 'Group_' + ValueName(LProject);
+    if not ReadWorkspaceValue(LName, LGroup, LLegacy) then
+      Exit;
+    LGroup := CheckedGroup(LGroup);
+    LDetails := DAIText('Projekt', 'Project', 'Projet', 'プロジェクト') + ' = ' + LProject + sLineBreak +
+      DAIText('Berechtigungen der Projektgruppe übernehmen', 'Inherit project group permissions', 'Hériter des autorisations du groupe', 'プロジェクトグループの権限を継承') +
+      sLineBreak + LGroup;
+    if TrustWorkspaceValue(LName, WorkspaceScope(LProject, True), LGroup, LGroup, LDetails, LLegacy) then
+      Result := LGroup;
+  except
+    on EArgumentException do
+      Exit;
+    on ERegistryException do
+      Exit;
   end;
 end;
 
 class procedure TDAIWorkspace.RememberGroup(const AProject, AGroup: string; const AReplace: Boolean);
 var
   LRegistry: TRegistry;
-  LName: string;
+  LName, LCurrent, LSnapshot, LGroup: string;
+  LLegacy: Boolean;
 begin
-  if not IsAbsolute(AProject) or DAIIsGroupFile(AProject) or not IsAbsolute(AGroup) or not DAIIsGroupFile(AGroup) then
+  if not IsAbsolute(AProject) or DAIIsGroupFile(AProject) then
     raise DirectoryError(AProject);
+  LGroup := CheckedGroup(OwnerPath(AGroup));
   LName := 'Group_' + ValueName(AProject);
+  if ReadWorkspaceValue(LName, LSnapshot, LLegacy) then
+  begin
+    // A rejected or malformed link still occupies the first membership slot.
+    if not AReplace then
+      Exit;
+    LCurrent := FirstGroup(AProject);
+    if (LCurrent = '') or (LCurrent <> LSnapshot) then
+      raise EInvalidOperation.Create('Zuerst die vorhandene Projektgruppenzuordnung in den DAI-Optionen prüfen.');
+  end;
   LRegistry := TRegistry.Create(KEY_READ or KEY_WRITE);
   try
     LRegistry.RootKey := HKEY_CURRENT_USER;
     if not LRegistry.OpenKey(WorkspaceKey, True) then
       RaiseLastOSError;
-    // Only an explicit user decision can replace the first recorded membership.
-    if AReplace or not LRegistry.ValueExists(LName) then
-      LRegistry.WriteString(LName, OwnerPath(AGroup));
+    LCurrent := '';
+    if LRegistry.ValueExists(LName) then
+      LCurrent := LRegistry.ReadString(LName);
+    if LCurrent <> LSnapshot then
+      raise EInvalidOperation.Create('Die Zuordnung zur Projektgruppe wurde zwischenzeitlich geändert.');
+    LRegistry.WriteString(LName, LGroup);
+    DAISealPolicy(DAIPolicyRoot(TDAISettings.Instance.RegistryRoot), WorkspaceScope(AProject, True), LGroup);
   finally
     LRegistry.Free;
   end;

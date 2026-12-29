@@ -2134,6 +2134,8 @@ end;
 
 procedure TDAIOptionsFrame.LoadFromSettings;
 begin
+  DAIRetryPolicyReview;
+  TDAISettings.Instance.ReviewDirectoryPolicy;
   TDAISettings.Instance.RefreshConnectionSettings;
   FServerEnabledCheckBox.Checked := TDAISettings.Instance.Enabled;
   FLoadedAllowIDEStartStop := TDAISettings.Instance.AllowIDEStartStop;

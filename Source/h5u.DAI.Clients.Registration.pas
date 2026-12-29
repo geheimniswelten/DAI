@@ -14,6 +14,7 @@ type
 
   TDAIClientRegistration = class sealed
   public
+    class function CheckedClient(const AClient: string): string; static;
     class function Status(const AClient: string = ''): TJSONObject; static;
     class function ManualRegistrationInfo(const AClient: string; const APort: Integer; const AToken: string; const AShared: Boolean): string; static;
     class function Health(out ADetails: string): TDAIRegistrationHealth; static;
@@ -159,6 +160,21 @@ begin
   Result := TDAICodexRegistration.BridgeFileName;
 end;
 
+procedure SetClientIdentity(const AIndex: Integer; var ADefinition: TClientDefinition);
+begin
+  case AIndex of
+    0: begin ADefinition.Id := 'codex'; ADefinition.LabelText := 'Codex'; end;
+    1: begin ADefinition.Id := 'claude-code'; ADefinition.LabelText := 'Claude Code (CLI / VS Code)'; end;
+    2: begin ADefinition.Id := 'claude-desktop'; ADefinition.LabelText := 'Claude Desktop'; end;
+    3: begin ADefinition.Id := 'eigent'; ADefinition.LabelText := 'Eigent'; end;
+    4: begin ADefinition.Id := 'gemini'; ADefinition.LabelText := 'Gemini CLI / Code Assist (VS Code)'; end;
+    5: begin ADefinition.Id := 'gemini-desktop'; ADefinition.LabelText := 'Gemini Desktop'; end;
+    6: begin ADefinition.Id := 'hermes'; ADefinition.LabelText := 'Hermes'; end;
+    7: begin ADefinition.Id := 'lm-studio'; ADefinition.LabelText := 'LM Studio'; end;
+    8: begin ADefinition.Id := 'openclaw'; ADefinition.LabelText := 'OpenClaw'; end;
+  end;
+end;
+
 function BuildDefinition(AIndex: Integer; const AShared: Boolean): TClientDefinition; overload;
 var
   LHome: string;
@@ -183,17 +199,7 @@ begin
   Result.Keys := ['mcpServers', Result.ServerName];
   // These local Windows client schemas explicitly support command/args/env STDIO entries.
   Result.LauncherSupported := AIndex in [0, 1, 2, 4, 6, 7, 8];
-  case AIndex of
-    0: begin Result.Id := 'codex'; Result.LabelText := 'Codex'; end;
-    1: begin Result.Id := 'claude-code'; Result.LabelText := 'Claude Code (CLI / VS Code)'; end;
-    2: begin Result.Id := 'claude-desktop'; Result.LabelText := 'Claude Desktop'; end;
-    3: begin Result.Id := 'eigent'; Result.LabelText := 'Eigent'; end;
-    4: begin Result.Id := 'gemini'; Result.LabelText := 'Gemini CLI / Code Assist (VS Code)'; end;
-    5: begin Result.Id := 'gemini-desktop'; Result.LabelText := 'Gemini Desktop'; end;
-    6: begin Result.Id := 'hermes'; Result.LabelText := 'Hermes'; end;
-    7: begin Result.Id := 'lm-studio'; Result.LabelText := 'LM Studio'; end;
-    8: begin Result.Id := 'openclaw'; Result.LabelText := 'OpenClaw'; end;
-  end;
+  SetClientIdentity(AIndex, Result);
   try
     LHome := AbsolutePath(TDAICodexRegistration.UserProfileDirectory, 'USERPROFILE');
     LAppData := EnvDirectory('APPDATA', TPath.Combine(LHome, 'AppData\Roaming'));
@@ -1037,6 +1043,25 @@ begin
   if Result = 'gemini-code-assist' then Result := 'gemini';
   if Result = 'lmstudio' then Result := 'lm-studio';
   if Result = 'all' then Result := '';
+end;
+
+class function TDAIClientRegistration.CheckedClient(const AClient: string): string;
+var
+  LDefinition: TClientDefinition;
+  LIndex: Integer;
+begin
+  if (Length(AClient) > 64) or (Pos(#0, AClient) <> 0) then
+    raise EArgumentException.Create('Ungültiger MCP-Client.');
+  Result := NormalizeClient(AClient);
+  if Result = '' then
+    Exit('all');
+  for LIndex := 0 to 8 do
+  begin
+    SetClientIdentity(LIndex, LDefinition);
+    if Result = LDefinition.Id then
+      Exit;
+  end;
+  raise EArgumentException.Create('Unbekannter MCP-Client.');
 end;
 
 function FoundDefinition(const ABase: TClientDefinition; const AServerName, AOwnership: string): TClientDefinition;

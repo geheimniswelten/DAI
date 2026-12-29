@@ -33,9 +33,12 @@ type
     FLoadedConnectionPort: Integer;
     FLoadedConnectionToken: string;
     FCustomReadDirectories: TStringList;
+    FStoredDirectoryPolicy: string;
+    FLoadedDirectoryPolicy: string;
     FFollowDirectoryLinks: Boolean;
     FCustomReadDirectoriesAlwaysAllowed: Boolean;
     FRegistryRoot: string;
+    procedure LoadDirectoryPolicy(const ACanAsk: Boolean);
     function GetAllowIDEStartStop: Boolean;
     function GetManualClientRegistrations: string;
     procedure SetManualClientRegistrations(const ARegistrations: string);
@@ -51,6 +54,7 @@ type
     class function Instance: TDAISettings; static;
     function GenerateToken: string;
     procedure Load;
+    procedure ReviewDirectoryPolicy;
     procedure Save;
     function ReadConnectionSettings(const AShared: Boolean; out APort: Integer; out AToken: string): Boolean; overload;
     function ReadConnectionSettings(const AShared: Boolean; out APort: Integer; out AToken: string; out AHTTPEnabled: Boolean): Boolean; overload;
@@ -96,11 +100,18 @@ uses
   h5u.DAI.Consts,
   h5u.DAI.Localization,
   h5u.DAI.Lifecycle.Policy,
-  h5u.DAI.Permissions.FileGuard;
+  h5u.DAI.Permissions.FileGuard,
+  h5u.DAI.Types,
+  h5u.DAI.Permissions.Store;
 
 const
   CSharedConnectionRegistryRoot = 'Software\DelphiAI\DAI\Connection';
   CHTTPEnabledValue = 'HTTPEnabled';
+  CDirectoryScope = 'DAI / Directory access';
+  CDirectoryKey = '\PermissionsV2\Directories';
+  CCustomDirectories = 'CustomReadDirectories';
+  CAlwaysAllowed = 'CustomReadDirectoriesAlwaysAllowed';
+  CFollowLinks = 'FollowDirectoryLinks';
 
 function AcquireConnectionSettingsMutex: THandle;
 var
@@ -515,6 +526,161 @@ begin
   FLifecycleChangePending := True;
 end;
 
+function DirectoryPolicyContent(const ADirectories: string; const AAlways, AFollow: Boolean): string;
+begin
+  // Two fixed-width flags followed by the exact directory list.
+  Result := IntToStr(Ord(AAlways)) + IntToStr(Ord(AFollow)) + ADirectories;
+end;
+
+function ReadDirectoryPolicy(const ARegistry: TRegistry; out ADirectories: string; out AAlways, AFollow: Boolean): string;
+
+  function ReadFlag(const AName: string): Boolean;
+  var
+    LValue: Integer;
+  begin
+    if not ARegistry.ValueExists(AName) then
+      Exit(False);
+    LValue := ARegistry.ReadInteger(AName);
+    if not (LValue in [0, 1]) then
+      raise EInvalidOperation.Create('Ungültiger Wert für ' + AName);
+    Result := LValue = 1;
+  end;
+
+begin
+  ADirectories := '';
+  AAlways := False;
+  AFollow := False;
+  if not (ARegistry.ValueExists(CCustomDirectories) or ARegistry.ValueExists(CAlwaysAllowed) or ARegistry.ValueExists(CFollowLinks)) then
+    Exit('');
+  if ARegistry.ValueExists(CCustomDirectories) then
+  begin
+    if (ARegistry.GetDataType(CCustomDirectories) <> rdString) or (ARegistry.GetDataSize(CCustomDirectories) > 131074) then
+      raise EInvalidOperation.Create('Ungültige Liste der Leseverzeichnisse.');
+    ADirectories := ARegistry.ReadString(CCustomDirectories);
+    if ARegistry.GetDataSize(CCustomDirectories) <> (Length(ADirectories) + 1) * SizeOf(Char) then
+      raise EInvalidOperation.Create('Ungültige Länge der Leseverzeichnisse.');
+  end;
+  AAlways := ReadFlag(CAlwaysAllowed);
+  AFollow := ReadFlag(CFollowLinks);
+  Result := DirectoryPolicyContent(ADirectories, AAlways, AFollow);
+end;
+
+function StoredDirectoryPolicy(const AProfile: string; out ADirectories: string; out AAlways, AFollow: Boolean): string;
+var
+  LRegistry: TRegistry;
+begin
+  Result := '';
+  LRegistry := TRegistry.Create(KEY_READ);
+  try
+    LRegistry.RootKey := HKEY_CURRENT_USER;
+    if LRegistry.OpenKeyReadOnly(AProfile) then
+      Result := ReadDirectoryPolicy(LRegistry, ADirectories, AAlways, AFollow);
+  finally
+    LRegistry.Free;
+  end;
+end;
+
+// The caller acquires the settings mutex only for the final compare and write.
+procedure StoreDirectoryPolicy(const ARoot, ABaseline, ADirectories: string; const AAlways, AFollow: Boolean);
+var
+  LRegistry: TRegistry;
+  LDirectories: string;
+  LAlways, LFollow: Boolean;
+begin
+  LRegistry := TRegistry.Create(KEY_READ or KEY_WRITE);
+  try
+    LRegistry.RootKey := HKEY_CURRENT_USER;
+    if not LRegistry.OpenKey(ARoot + CDirectoryKey, True) then
+      RaiseLastOSError;
+    if ABaseline <> ReadDirectoryPolicy(LRegistry, LDirectories, LAlways, LFollow) then
+      raise EInvalidOperation.Create('Die Verzeichnisfreigaben wurden zwischenzeitlich geändert. Bitte die DAI-Optionen erneut öffnen.');
+    LRegistry.WriteString(CCustomDirectories, ADirectories);
+    LRegistry.WriteBool(CAlwaysAllowed, AAlways);
+    LRegistry.WriteBool(CFollowLinks, AFollow);
+    DAISealPolicy(ARoot, CDirectoryScope, DirectoryPolicyContent(ADirectories, AAlways, AFollow));
+  finally
+    LRegistry.Free;
+  end;
+end;
+
+procedure TDAISettings.LoadDirectoryPolicy(const ACanAsk: Boolean);
+var
+  LRoot, LSource, LScope, LDirectories, LDetails, LSnapshot: string;
+  LMutex: THandle;
+  LAlways, LFollow: Boolean;
+
+  function FlagText(const AValue: Boolean): string;
+  begin
+    if AValue then
+      Result := DAIText('Ja', 'Yes', 'Oui', 'はい')
+    else
+      Result := DAIText('Nein', 'No', 'Non', 'いいえ');
+  end;
+
+begin
+  // Keep the stored snapshot separate from the safe defaults shown after a refusal.
+  FCustomReadDirectories.Clear;
+  FCustomReadDirectoriesAlwaysAllowed := False;
+  FFollowDirectoryLinks := False;
+  DAISetFollowDirectoryLinks(False);
+  FLoadedDirectoryPolicy := DirectoryPolicyContent('', False, False);
+  FStoredDirectoryPolicy := '';
+  try
+    LRoot := DAIPolicyRoot(FRegistryRoot);
+    LSource := LRoot + CDirectoryKey;
+    LScope := CDirectoryScope;
+    FStoredDirectoryPolicy := StoredDirectoryPolicy(LSource, LDirectories, LAlways, LFollow);
+    LSnapshot := FStoredDirectoryPolicy;
+    if LSnapshot = '' then
+    begin
+      if not ACanAsk then
+        Exit;
+      // A legacy IDE-specific grant becomes global only after its own explicit review.
+      LSource := FRegistryRoot;
+      LScope := CDirectoryScope + ' / ' + FRegistryRoot;
+      LSnapshot := StoredDirectoryPolicy(LSource, LDirectories, LAlways, LFollow);
+      if LSnapshot = '' then
+        Exit;
+    end;
+    LDetails := DAIText('Lesen immer erlauben', 'Always allow reading', 'Toujours autoriser la lecture', '常に読み取りを許可') + ' = ' + FlagText(LAlways) +
+      sLineBreak + DAIText('Verzeichnisverknüpfungen folgen', 'Follow directory links', 'Suivre les liens de dossiers', 'ディレクトリリンクをたどる') + ' = ' + FlagText(LFollow) +
+      sLineBreak + DAIText('Zusätzliche Leseverzeichnisse', 'Additional read directories', 'Dossiers de lecture supplémentaires', '追加の読み取りディレクトリ') + sLineBreak + LDirectories;
+    LDetails := DAIText('Gilt für alle Delphi-Profile dieses Benutzers', 'Applies to all Delphi profiles of this user',
+      'Pour tous les profils Delphi de cet utilisateur', 'このユーザーのすべての Delphi プロファイルに適用') + sLineBreak + LDetails;
+    if not DAIPolicyTrusted(LRoot, LScope, LSnapshot, LDetails, ACanAsk) then
+      Exit;
+    if LSnapshot <> StoredDirectoryPolicy(LSource, LDirectories, LAlways, LFollow) then
+      Exit;
+    if FStoredDirectoryPolicy = '' then
+    begin
+      LMutex := AcquireConnectionSettingsMutex;
+      try
+        StoreDirectoryPolicy(LRoot, '', LDirectories, LAlways, LFollow);
+        FStoredDirectoryPolicy := LSnapshot;
+      finally
+        ReleaseConnectionSettingsMutex(LMutex);
+      end;
+    end;
+    FCustomReadDirectories.Text := LDirectories;
+    FCustomReadDirectoriesAlwaysAllowed := LAlways;
+    FFollowDirectoryLinks := LFollow;
+    FLoadedDirectoryPolicy := DirectoryPolicyContent(FCustomReadDirectories.Text, LAlways, LFollow);
+    DAISetFollowDirectoryLinks(LFollow);
+  except
+    on E: ERegistryException do
+      Exit;
+    on E: EInvalidOperation do
+      Exit;
+  end;
+end;
+
+procedure TDAISettings.ReviewDirectoryPolicy;
+begin
+  if Self = FInstance then
+    TDAIPermissionStore.GetLevel(pcIDEOptions, '');
+  LoadDirectoryPolicy(True);
+end;
+
 procedure TDAISettings.Load;
 var
   LRegistry: TRegistry;
@@ -527,8 +693,6 @@ var
 begin
   DiscardLifecycleChange;
   DiscardManualRegistrationChange;
-  FCustomReadDirectoriesAlwaysAllowed := False;
-  FFollowDirectoryLinks := False;
   FUseSharedConnectionSettings := True;
   FConnectionBaselineKnown[False] := False;
   FConnectionBaselineKnown[True] := False;
@@ -559,12 +723,6 @@ begin
           FEnabled := LRegistry.ReadBool('Enabled');
         if LRegistry.ValueExists('LogAccessPoints') then
           FLogAccessPoints := LRegistry.ReadBool('LogAccessPoints');
-        if LRegistry.ValueExists('CustomReadDirectories') then
-          FCustomReadDirectories.Text := LRegistry.ReadString('CustomReadDirectories');
-        if LRegistry.ValueExists('FollowDirectoryLinks') then
-          FFollowDirectoryLinks := LRegistry.ReadBool('FollowDirectoryLinks');
-        if LRegistry.ValueExists('CustomReadDirectoriesAlwaysAllowed') then
-          FCustomReadDirectoriesAlwaysAllowed := LRegistry.ReadBool('CustomReadDirectoriesAlwaysAllowed');
         if not FUseSharedConnectionSettings then
         begin
           if LRegistry.ValueExists('Port') then
@@ -622,7 +780,9 @@ begin
   finally
     ReleaseConnectionSettingsMutex(LMutex);
   end;
-  DAISetFollowDirectoryLinks(FFollowDirectoryLinks);
+  // During construction only already-approved settings can be used. The runtime
+  // and options page may request a review after the instance is fully initialized.
+  LoadDirectoryPolicy(False);
 end;
 
 function TDAISettings.ReadConnectionSettings(const AShared: Boolean; out APort: Integer; out AToken: string): Boolean;
@@ -800,6 +960,7 @@ var
   LConnectionClean: Boolean;
   LHTTPChanged: Boolean;
   LManualAccess: Cardinal;
+  LContent: string;
 begin
   if not InRange(FPort, 1024, 65535) then
     raise EArgumentOutOfRangeException.Create('Der Port muss zwischen 1024 und 65535 liegen.');
@@ -859,11 +1020,16 @@ begin
       LRegistry.WriteBool('UseSharedConnectionSettings', FUseSharedConnectionSettings);
       LRegistry.WriteBool('Enabled', FEnabled);
       LRegistry.WriteBool('LogAccessPoints', FLogAccessPoints);
-      LRegistry.WriteString('CustomReadDirectories', FCustomReadDirectories.Text);
-      LRegistry.WriteBool('CustomReadDirectoriesAlwaysAllowed', FCustomReadDirectoriesAlwaysAllowed);
-      LRegistry.WriteBool('FollowDirectoryLinks', FFollowDirectoryLinks);
     finally
       LRegistry.Free;
+    end;
+    // A connection or logging change must never sign a rejected directory policy.
+    LContent := DirectoryPolicyContent(FCustomReadDirectories.Text, FCustomReadDirectoriesAlwaysAllowed, FFollowDirectoryLinks);
+    if LContent <> FLoadedDirectoryPolicy then
+    begin
+      StoreDirectoryPolicy(DAIPolicyRoot(FRegistryRoot), FStoredDirectoryPolicy, FCustomReadDirectories.Text, FCustomReadDirectoriesAlwaysAllowed, FFollowDirectoryLinks);
+      FStoredDirectoryPolicy := LContent;
+      FLoadedDirectoryPolicy := LContent;
     end;
     if FManualRegistrationChangePending then
     begin

@@ -10,6 +10,7 @@ uses
   Winapi.Windows,
   ToolsAPI in 'ConnectionSettingsTests\ToolsAPI.pas',
   h5u.DAI.Consts,
+  h5u.DAI.Permissions.Store,
   h5u.DAI.Lifecycle.Policy in '..\Source\h5u.DAI.Lifecycle.Policy.pas',
   h5u.DAI.Settings in '..\Source\h5u.DAI.Settings.pas';
 
@@ -18,6 +19,7 @@ const
   CIDE11Root = 'Software\Embarcadero\BDS\22.0\DAI';
   CIDE13Root = 'Software\Embarcadero\BDS\37.0\DAI';
   CScopeName = 'UseSharedConnectionSettings';
+  CSharedDirectories = 'Software\DelphiAI\DAI\PermissionsV2\Directories';
 
 var
   CheckCount: Integer;
@@ -225,7 +227,7 @@ begin
       Check(LSecond.UseSharedConnectionSettings, 'Fresh Delphi 13 also defaults to shared credentials');
       CheckPair(LSecond, CDAIDefaultPort, LToken, 'Another IDE reuses the generated common pair');
       Check(LSecond.Enabled, 'Enabled remains local to its IDE');
-      Check(not LSecond.FollowDirectoryLinks, 'Shared connection does not transfer directory trust');
+      Check(LSecond.FollowDirectoryLinks, 'Signed directory policy applies across Delphi versions');
       LFirst.Load;
       Check(LFirst.FollowDirectoryLinks, 'Saved directory link setting survives reloading the same profile');
       CheckStoredPair(CSharedRoot, CDAIDefaultPort, LToken, '64-bit view sees the shared pair', KEY_WOW64_64KEY);
@@ -588,7 +590,8 @@ begin
     Check(LSettings.CustomReadDirectories.IndexOf('C:\Synthetic-Additional-Read-Only') >= 0, 'Directory roots survive alongside their reading flag');
     LOther := SettingsForIDE('37.0');
     try
-      Check(not LOther.CustomReadDirectoriesAlwaysAllowed, 'IDE-profile settings do not become project or shared-connection settings');
+      Check(LOther.CustomReadDirectoriesAlwaysAllowed, 'The same Windows user shares verified directory grants across IDE profiles');
+      Check(LOther.CustomReadDirectories.IndexOf('C:\Synthetic-Additional-Read-Only') >= 0, 'Shared IDE profiles load the same approved roots');
     finally
       LOther.Free;
     end;
@@ -598,6 +601,90 @@ begin
     Check(not LSettings.CustomReadDirectoriesAlwaysAllowed, 'Clearing the additional directory reading flag persists');
   finally
     LSettings.Free;
+  end;
+end;
+
+var
+  DirectoryReviews: Integer;
+  AcceptDirectoryReview: Boolean;
+
+function ConfirmDirectories(const AScope, ADetails: string): Boolean;
+begin
+  Inc(DirectoryReviews);
+  Check(ADetails.Contains('C:\Synthetic-Directory'), 'Review presents the actual access root');
+  Result := AcceptDirectoryReview;
+end;
+
+procedure CheckDirectoryReview;
+var
+  LSettings, LOther: TDAISettings;
+  LRegistry: TRegistry;
+begin
+  LRegistry := OpenRegistry(CSharedDirectories, True);
+  try
+    LRegistry.DeleteValue('CustomReadDirectories');
+    LRegistry.DeleteValue('CustomReadDirectoriesAlwaysAllowed');
+    LRegistry.DeleteValue('FollowDirectoryLinks');
+  finally
+    LRegistry.Free;
+  end;
+  DAIConfirmPolicy := ConfirmDirectories;
+  LRegistry := OpenRegistry(CIDE11Root, True);
+  try
+    LRegistry.WriteString('CustomReadDirectories', 'C:\Synthetic-Directory' + sLineBreak);
+    LRegistry.WriteBool('CustomReadDirectoriesAlwaysAllowed', True);
+    LRegistry.WriteBool('FollowDirectoryLinks', True);
+  finally
+    LRegistry.Free;
+  end;
+  LSettings := SettingsForIDE('22.0');
+  try
+    Check((DirectoryReviews = 0) and (LSettings.CustomReadDirectories.Count = 0), 'Construction never prompts or imports unsigned directories');
+    LSettings.ReviewDirectoryPolicy;
+    Check((DirectoryReviews = 1) and not LSettings.FollowDirectoryLinks and not LSettings.CustomReadDirectoriesAlwaysAllowed, 'Refused legacy values stay inactive');
+    LSettings.Save;
+    LRegistry := OpenRegistry(CSharedDirectories, False);
+    try
+      Check(not LRegistry.ValueExists('CustomReadDirectories'), 'Unrelated save preserves a declined migration');
+    finally
+      LRegistry.Free;
+    end;
+    DAIRetryPolicyReview;
+    AcceptDirectoryReview := True;
+    LSettings.ReviewDirectoryPolicy;
+    Check((DirectoryReviews = 2) and LSettings.FollowDirectoryLinks and LSettings.CustomReadDirectoriesAlwaysAllowed, 'Approved legacy policy becomes effective');
+    LOther := SettingsForIDE('37.0');
+    try
+      Check(LOther.FollowDirectoryLinks and (LOther.CustomReadDirectories.Count = 1), 'Shared policy carries a valid signature');
+      LRegistry := OpenRegistry(CSharedDirectories, True);
+      try
+        LRegistry.WriteString('CustomReadDirectories', 'C:\Synthetic-Directory-Changed' + sLineBreak);
+      finally
+        LRegistry.Free;
+      end;
+      LOther.Load;
+      Check((LOther.CustomReadDirectories.Count = 0) and not LOther.FollowDirectoryLinks and not LOther.CustomReadDirectoriesAlwaysAllowed,
+        'Changed directory list disables the complete directory policy');
+      LOther.Save;
+      LOther.Load;
+      Check(LOther.CustomReadDirectories.Count = 0, 'A stale proof is not refreshed on unrelated save');
+      LSettings.FollowDirectoryLinks := False;
+      try
+        LSettings.Save;
+        Check(False, 'Stale global editor must not overwrite changes');
+      except
+        on E: EInvalidOperation do
+          Check(True, 'Concurrent update rejected');
+      end;
+      LOther.ReviewDirectoryPolicy;
+      Check((DirectoryReviews = 3) and (LOther.CustomReadDirectories.IndexOf('C:\Synthetic-Directory-Changed') >= 0),
+        'A changed snapshot requires fresh approval');
+    finally
+      LOther.Free;
+    end;
+  finally
+    LSettings.Free;
+    DAIConfirmPolicy := nil;
   end;
 end;
 
@@ -823,7 +910,10 @@ begin
     else if TestStage = 'stale-preview' then
       CheckStalePreviewSave
     else if TestStage = 'read-directories' then
-      CheckCustomReadDirectoryPermission
+    begin
+      CheckCustomReadDirectoryPermission;
+      CheckDirectoryReview;
+    end
     else if TestStage = 'refresh' then
       CheckRefresh
     else if TestStage = 'concurrent-scope' then

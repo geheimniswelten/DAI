@@ -1,5 +1,6 @@
 .dai/
 Build/
+/dist/
 Win32/
 Win64/
 Work/

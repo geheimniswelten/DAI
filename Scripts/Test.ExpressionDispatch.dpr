@@ -457,7 +457,7 @@ begin
       try Invalid(LTool, LArgs); finally LArgs.Free; end;
     end;
   end;
-  for LJSON in TArray<string>.Create('null', 'false', '2', '[]', '{}', '""', '"   "') do
+  for LJSON in TArray<string>.Create('null', 'false', '2', '[]', '{}', '""', '"   "', '"unknown"', '"add_watch\u0000"', '"add_watch\nother"') do
   begin
     Reset; LArgs := Arguments('debugger_expression_ui');
     try Replace(LArgs, 'action', TJSONObject.ParseJSONValue(LJSON)); Invalid('debugger_expression_ui', LArgs); finally LArgs.Free; end;

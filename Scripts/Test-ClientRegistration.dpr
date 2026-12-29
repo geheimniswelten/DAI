@@ -2033,6 +2033,27 @@ begin
   end;
 end;
 
+procedure CheckedClientTests;
+var
+  LInput: string;
+  LRejected: Boolean;
+begin
+  Check(TDAIClientRegistration.CheckedClient(' Claude-CLI ') = 'claude-code', 'Client alias resolved before authorization');
+  Check(TDAIClientRegistration.CheckedClient('LMStudio') = 'lm-studio', 'Client alias uses canonical id');
+  Check(TDAIClientRegistration.CheckedClient('') = 'all', 'Explicit default client selection');
+  for LInput in ['unknown', 'codex'#10'all', 'all'#0, 'claude'#0'code'] do
+  begin
+    LRejected := False;
+    try
+      TDAIClientRegistration.CheckedClient(LInput);
+    except
+      on E: EArgumentException do
+        LRejected := True;
+    end;
+    Check(LRejected, 'Unknown or malformed client rejected before authorization');
+  end;
+end;
+
 begin
   DAISetLanguageForTests(dlGerman);
   try
@@ -2045,6 +2066,7 @@ begin
     SetEnvironmentVariable('USERPROFILE', PChar(GRoot));
     SetEnvironmentVariable('APPDATA', PChar(TPath.Combine(GRoot, 'AppData\Roaming')));
     SetEnvironmentVariable('LOCALAPPDATA', PChar(TPath.Combine(GRoot, 'AppData\Local')));
+    CheckedClientTests;
     ManualClientConfirmationTests;
     if ParamCount = 2 then
     begin

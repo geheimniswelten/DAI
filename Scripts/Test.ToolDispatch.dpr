@@ -90,29 +90,63 @@ end;
 
 procedure TestInvalidArgument(const AArguments: TJSONObject);
 var
+  LTool: string;
   LRejected: Boolean;
   LResult: TJSONObject;
 begin
-  TDAIPermissionManager.Instance.Reset(True, False);
-  TDAIIDEControl.Reset;
-  LRejected := False;
-  LResult := nil;
-  try
+  for LTool in ['ide_window_control', 'debugger_control'] do
+  begin
+    TDAIPermissionManager.Instance.Reset(True, True);
+    TDAIIDEControl.Reset;
+    TDAIDebuggerService.ControlCalls := 0;
+    LRejected := False;
+    LResult := nil;
     try
-      LResult := DispatchWindowControl('ide_window_control', AArguments, GContext);
-    except
-      on E: EArgumentException do
-        LRejected := True;
+      try
+        LResult := DispatchWindowControl(LTool, AArguments, GContext);
+      except
+        on E: EArgumentException do
+          LRejected := True;
+      end;
+      Check(LRejected and not Assigned(LResult), 'Ungueltige Aktion wird vor der Freigabe abgewiesen');
+      Check(Length(TDAIPermissionManager.Instance.Requests) = 0, 'Kein Dialog fuer ungueltige Aktionen');
+      Check((TDAIIDEControl.ControlCalls = 0) and (TDAIDebuggerService.ControlCalls = 0), 'Keine Steuerung bei ungueltiger Aktion');
+      Check(TDAIIDEControl.DeferredCloseCalls = 0, 'Ungueltige Aktion stellt kein Close bereit');
+    finally
+      LResult.Free;
     end;
-    Check(LRejected, 'fehlender oder nicht als String angegebener Wert ist ungueltig');
-    Check(not Assigned(LResult), 'kein Ergebnis fuer ungueltige Aktion');
-    Check(Length(TDAIPermissionManager.Instance.Requests) = 1, 'ungueltige Aktion fordert kein execute an');
-    CheckRequest(0, pcIDEOptions, 'Delphi-IDE-Fenster steuern: ');
-    Check(TDAIIDEControl.ControlCalls = 1, 'ungueltige Aktion wird vom Control-Vertrag abgewiesen');
-    Check(TDAIIDEControl.LastAction = '', 'ArgumentString akzeptiert keine Zahl/Boolean/null');
-    Check(TDAIIDEControl.DeferredCloseCalls = 0, 'ungueltige Aktion stellt kein Close bereit');
+  end;
+end;
+
+procedure TestDebuggerAction(const AAction: string; const AAllowed: Boolean);
+var
+  LArguments, LResult: TJSONObject;
+  LDenied: Boolean;
+begin
+  TDAIPermissionManager.Instance.Reset(True, AAllowed);
+  TDAIDebuggerService.ControlCalls := 0;
+  LArguments := TJSONObject.Create;
+  LResult := nil;
+  LDenied := False;
+  try
+    LArguments.AddPair('action', ' ' + UpperCase(AAction) + #9);
+    try
+      LResult := DispatchWindowControl('debugger_control', LArguments, GContext);
+    except
+      on E: EAbort do
+        LDenied := True;
+    end;
+    Check(LDenied = not AAllowed, 'Debuggersteuerung erfordert Ausfuehrungsrecht');
+    Check(Length(TDAIPermissionManager.Instance.Requests) = 1, 'Genau eine Ausfuehrungsanfrage');
+    Check(TDAIPermissionManager.Instance.Requests[0].Category = pcExecute, 'Debuggeraktion erfordert pcExecute');
+    Check(TDAIPermissionManager.Instance.Requests[0].Operation = 'Debugger steuern: ' + AAction, 'Kanonischer Aktionsname im Dialog');
+    Check(TDAIPermissionManager.Instance.Requests[0].Context.ProjectKey = '', 'Globale Ausfuehrungsfreigabe');
+    Check(TDAIDebuggerService.ControlCalls = Ord(AAllowed), 'Debuggeraufruf erst nach Freigabe');
+    if AAllowed then
+      Check(LResult.GetValue<string>('action') = AAction, 'Angezeigte Aktion wird ausgefuehrt');
   finally
     LResult.Free;
+    LArguments.Free;
   end;
 end;
 
@@ -143,6 +177,21 @@ begin
     TestAction(LAction, LAction, True, False);
     TestAction(' ' + UpperCase(LAction) + #9, LAction, True, False);
     TestAction(LAction, LAction, False, False);
+  end;
+  for LAction in ['pause', 'continue', 'step_into', 'step_over', 'step_out', 'detach'] do
+  begin
+    TestDebuggerAction(LAction, True);
+    TestDebuggerAction(LAction, False);
+  end;
+  for LAction in ['', 'unknown', 'pause'#13#10'close', 'close'#0, #0'continue', 'pause'#0'other', StringOfChar('x', 1000)] do
+  begin
+    LArguments := TJSONObject.Create;
+    try
+      LArguments.AddPair('action', LAction);
+      TestInvalidArgument(LArguments);
+    finally
+      LArguments.Free;
+    end;
   end;
   TestInvalidArgument(nil);
   LArguments := TJSONObject.Create;

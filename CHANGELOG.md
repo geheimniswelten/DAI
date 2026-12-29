@@ -1,5 +1,11 @@
 # Änderungsprotokoll
 
+## 1.2.45
+
+- `Build.ps1` erstellt nach erfolgreichen Release-Builds eine ZIP mit den neu gebauten IDE-Packages und Bridges. `RELEASE.cmd` ergänzt die enthaltenen Delphi-Versionen und IDE-Architekturen im Release-Text.
+- DAI prüft Projekt-, Gruppen- und globale Berechtigungen vor der Übernahme. Die IDE fragt bei fehlender oder geänderter Bestätigung nach und speichert die Freigabe mit Windows-DPAPI im Benutzerprofil.
+- DAI prüft Aktionsnamen vor der Berechtigungsabfrage für Debugger und IDE-Fenster.
+
 ## 1.2.44
 
 - DAI prüft optionale Compilerparameter und Build-Ereignisse beim Ändern und erneut vor dem Kompilieren oder Debuggerstart. Direkte MSBuild- und DCC32-Aufrufe erfordern jeweils eine Einmalfreigabe in der IDE.

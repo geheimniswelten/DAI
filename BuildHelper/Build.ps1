@@ -34,6 +34,7 @@ $projectFile = Join-Path $projectDirectory 'DAI.dproj'
 $bridgeProjectFile = Join-Path $projectDirectory 'DAI.McpBridge.dproj'
 . (Join-Path $PSScriptRoot 'Build.Registration.ps1')
 . (Join-Path $PSScriptRoot 'Build.Output.ps1')
+. (Join-Path $PSScriptRoot 'Build.Release.ps1')
 
 function Assert-BuildInputs {
     if (-not (Test-Path -LiteralPath $projectFile)) {
@@ -47,8 +48,13 @@ function Assert-BuildInputs {
     }
 }
 
-# Package suffixes follow the compiler version, not the IDE registry version.
-$packageSuffix = [ordered]@{ '11' = '280'; '12' = '290'; '13' = '370' }
+$releaseTargets = [System.Collections.Generic.List[string]]::new()
+
+function Complete-DAIRelease {
+    if ($Configuration -ne 'Release' -or $releaseTargets.Count -eq 0) { return }
+    $archive = & (Join-Path $PSScriptRoot 'New-DAIReleaseArchive.ps1') -Version (Get-DAIReleaseVersion) -Target $releaseTargets.ToArray() -Force
+    Write-Host "Release-ZIP erstellt: $archive ($($releaseTargets -join ', '))"
+}
 
 function Get-InstalledIDEPlatforms {
     param([string]$Version)
@@ -142,6 +148,11 @@ function Invoke-DAIBuild {
         finally { $env:DAI_HELPER_BUILD = $previousFlag }
         Assert-TargetBinary -Path $bridgeFile -TargetPlatform $currentPlatform -IsPackage $false
         Write-Host "Package $([System.IO.Path]::GetFileName($expectedPackage)) und Bridge als $currentPlatform geprüft."
+        # A Win64 cross-build is possible with Delphi 11, but there is no 64-bit IDE for it.
+        if ($Version -eq '11' -and $currentPlatform -eq 'Win64') {
+            if ($Configuration -eq 'Release') { Write-Warning 'Delphi 11 Win64 ist kein IDE-Ziel und entfällt in der ZIP.' }
+        }
+        else { $releaseTargets.Add("$Version-$currentPlatform") }
         $packagesToRegister += [pscustomobject]@{ Path = $expectedPackage; Platform = $currentPlatform }
     }
 
@@ -189,10 +200,12 @@ function Invoke-DAIMenuAction {
     }
     if ($failed.Count) { throw "Fehler bei Delphi $($failed -join ', ')." }
     if (-not $found) { throw 'Keine passende Delphi-IDE im Profil BDS gefunden.' }
+    Complete-DAIRelease
 }
 
 function Read-DAIAction {
     Write-Host ''
+    if ($Configuration -eq 'Release') { Write-Host 'B, A und N erstellen die ZIP mit den Packages dieses Durchlaufs.' }
     Write-Host 'B) Build All'
     Write-Host 'A) Build All and Register (BDS)'
     Write-Host 'N) Build Newest and Register (BDS)'
@@ -248,3 +261,4 @@ if (-not $idePlatforms.Count) {
     throw "Delphi $DelphiVersion ist im Profil BDS nicht installiert."
 }
 Invoke-DAIBuild -Version $DelphiVersion -IDEPlatforms $idePlatforms -Platform $Platform -WithRegistration $Register.IsPresent
+Complete-DAIRelease

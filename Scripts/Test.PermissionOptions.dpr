@@ -312,12 +312,16 @@ begin
     LRegistry.Free;
   end;
   Check(TDAIPermissionStore.GetLevel(pcExecute, '') = plAsk, 'old global permissions are not migrated');
-  TFile.WriteAllText(LPolicy, '{"version":1,"permissions":{"read":"always","compile":"always"}}', TEncoding.UTF8);
-  Check(not TDAIPermissionStore.TryGetProjectLevel(pcCompile, LProject.ProjectKey, LLevel), 'legacy project permissions are ignored');
+  TFile.WriteAllText(LPolicy, '{"version":1,"permissions":{"read":"always","compile":"always"},"permission_group":"other","ignored_group_checks":["x"]}', TEncoding.UTF8);
+  TDAIPermissionStore.SetLevel(pcCompile, '', plAlways);
+  Check(TDAIPermissionStore.TryGetProjectLevel(pcCompile, LProject.ProjectKey, LLevel) and (LLevel = plAsk), 'legacy files mask global grants');
+  Check(TDAIPermissionStore.GetLevel(pcCompile, LProject.ProjectKey) = plAsk, 'legacy replacement cannot reactivate global always');
+  TDAIPermissionStore.SetLevel(pcCompile, '', plAsk);
   TDAIPermissionStore.SetLevel(pcProjectWrite, LProject.ProjectKey, plAsk);
   LJson := TJSONObject.ParseJSONValue(TFile.ReadAllText(LPolicy, TEncoding.UTF8)) as TJSONObject;
   try
     Check(LJson.GetValue<Integer>('version') = 2, 'new project permissions use schema two');
+    Check(not Assigned(LJson.GetValue('permission_group')) and not Assigned(LJson.GetValue('ignored_group_checks')), 'migration discards legacy group data');
     Check(not Assigned((LJson.GetValue('permissions') as TJSONObject).GetValue('compile')), 'old project compile permission is not migrated');
   finally
     LJson.Free;
@@ -531,6 +535,154 @@ begin
   TDAIPermissionManager.Instance.ClearAllSessions;
 end;
 
+var
+  PolicyPrompts: Integer;
+  AcceptPolicy: Boolean;
+  ReplaceDuringReview: string;
+
+function ReviewPolicy(const AScope, ADetails: string): Boolean;
+begin
+  Inc(PolicyPrompts);
+  Check((AScope <> '') and (ADetails <> ''), 'Review identifies scope and content: ' + AScope + ' / ' + ADetails);
+  if ReplaceDuringReview <> '' then
+    TFile.WriteAllText(ReplaceDuringReview, '{"version":2,"permissions":{"execute":"always"}}', TEncoding.UTF8);
+  Result := AcceptPolicy;
+end;
+
+procedure TestPolicyTrust;
+const
+  CUnsigned = '{"version":2,"permissions":{"compile":"always","execute":"never"}}';
+var
+  LProject, LPolicy, LCopy, LContent: string;
+  LRegistry: TRegistry;
+  LCount: Integer;
+  LBlocked: Boolean;
+begin
+  LProject := TPath.Combine(FixtureDirectory, 'Imported.dproj');
+  LPolicy := TDAIPermissionStore.ProjectSettingsFileName(LProject);
+  LCopy := TPath.Combine(FixtureDirectory, 'Copied.dproj');
+  TFile.WriteAllText(LPolicy, CUnsigned, TEncoding.UTF8);
+  AcceptPolicy := False;
+  LCount := PolicyPrompts;
+  Check(TDAIPermissionStore.GetLevel(pcCompile, LProject) = plAsk, 'Unsigned always requires approval');
+  Check(TDAIPermissionStore.GetLevel(pcExecute, LProject) = plAsk, 'Unsigned never also awaits approval');
+  Check(PolicyPrompts = LCount + 1, 'One review per rejected snapshot');
+  LBlocked := False;
+  try
+    TDAIPermissionStore.SetLevel(pcProjectRead, LProject, plAlways);
+  except
+    on E: EInvalidOperation do
+      LBlocked := True;
+  end;
+  Check(LBlocked, 'Saving one category cannot sign another rejected grant');
+  DAIRetryPolicyReview;
+  AcceptPolicy := True;
+  Check(TDAIPermissionStore.GetLevel(pcCompile, LProject) = plAlways, 'Explicit review approves the content');
+  Check(TFile.ReadAllText(LPolicy, TEncoding.UTF8) = CUnsigned, 'Approval preserves the shared policy file');
+  AcceptPolicy := False;
+  Check(TDAIPermissionStore.GetLevel(pcExecute, LProject) = plNever, 'Approved deny persists');
+  TFile.Copy(LPolicy, TDAIPermissionStore.ProjectSettingsFileName(LCopy));
+  Check(TDAIPermissionStore.GetLevel(pcCompile, LCopy) = plAsk, 'Copying a signed project cannot copy its grant');
+  LContent := '{"version":2,"permissions":{"compile":"always","execute":"always"}}';
+  TFile.WriteAllText(LPolicy, LContent, TEncoding.UTF8);
+  Check(TDAIPermissionStore.GetLevel(pcExecute, LProject) = plAsk, 'Changed contents invalidate previous consent');
+  DAIRetryPolicyReview;
+  AcceptPolicy := True;
+  ReplaceDuringReview := LPolicy;
+  try
+    Check(TDAIPermissionStore.GetLevel(pcCompile, LProject) = plAsk, 'Snapshot changed during review is not applied');
+  finally
+    ReplaceDuringReview := '';
+  end;
+  AcceptPolicy := False;
+  Check(TDAIPermissionStore.GetLevel(pcExecute, LProject) = plAsk, 'Replacement does not inherit approval');
+  TFile.WriteAllText(LPolicy, '{"version":2,"permissions":{"compile":"never","compile":"always"}}', TEncoding.UTF8);
+  AcceptPolicy := True;
+  Check(TDAIPermissionStore.GetLevel(pcCompile, LProject) = plAsk, 'Duplicate permission keys fail closed');
+  TDAIPermissionStore.SetLevel(pcCompile, '', plNever);
+  LRegistry := TRegistry.Create(KEY_READ or KEY_WRITE);
+  try
+    LRegistry.RootKey := HKEY_CURRENT_USER;
+    Check(LRegistry.OpenKey(TDAISettings.Instance.RegistryRoot + '\PermissionsV2', False), 'Global fixture exists');
+    LRegistry.WriteString('compile', 'always');
+    AcceptPolicy := False;
+    Check(TDAIPermissionStore.GetLevel(pcCompile, '') = plAsk, 'Tampered registry does not grant compile access');
+    DAIRetryPolicyReview;
+    AcceptPolicy := True;
+    Check(TDAIPermissionStore.GetLevel(pcCompile, '') = plAlways, 'Explicit global confirmation activates reviewed values');
+    TDAIPermissionStore.SetLevel(pcCompile, '', plAsk);
+  finally
+    LRegistry.Free;
+  end;
+end;
+
+procedure TestWindowsProof;
+var
+  LRegistry, LLegacy: TRegistry;
+  LNames: TStringList;
+  LScope, LKey, LProject, LRoot, LOriginal: string;
+begin
+  LRoot := TDAISettings.Instance.RegistryRoot;
+  LScope := 'Fixture ' + LRoot;
+  DAISealPolicy(LRoot, LScope, 'ab' + #0 + 'c');
+  Check(DAIPolicyTrusted(LRoot, LScope, 'ab' + #0 + 'c', 'test', False), 'DPAPI roundtrip with embedded NUL');
+  Check(not DAIPolicyTrusted(LRoot, LScope, 'ab', 'test', False), 'Embedded NUL cannot shorten the protected content');
+  Check(not DAIPolicyTrusted(LRoot, LScope + 'other', 'ab' + #0 + 'c', 'test', False), 'A different scope requires its own approval');
+  LRegistry := TRegistry.Create(KEY_READ or KEY_WRITE);
+  LNames := TStringList.Create;
+  try
+    LRegistry.RootKey := HKEY_CURRENT_USER;
+    Check(LRegistry.OpenKey(LRoot, False), 'open temporary trust root');
+    LRegistry.GetValueNames(LNames);
+    for LKey in LNames do
+      if LKey.StartsWith('PolicyProof_') then
+        LRegistry.WriteString(LKey, 'invalid');
+    Check(not DAIPolicyTrusted(LRoot, LScope, 'ab' + #0 + 'c', 'test', False), 'Broken DPAPI data cannot be trusted');
+  finally
+    LNames.Free;
+    LRegistry.Free;
+  end;
+
+  // Map both Delphi versions and their shared DAI root into one throwaway registry hive.
+  LRegistry := TRegistry.Create(KEY_ALL_ACCESS);
+  try
+    LRegistry.RootKey := HKEY_CURRENT_USER;
+    Check(LRegistry.OpenKey(LRoot + '\Sandbox', True), 'create isolated profile');
+    Check(RegOverridePredefKey(HKEY_CURRENT_USER, LRegistry.CurrentKey) = ERROR_SUCCESS, 'redirect HKCU in the test process');
+    try
+      TDAISettings.Instance.IsolatedHive := True;
+      LOriginal := 'Software\Embarcadero\BDS\22.0\DAI';
+      TDAISettings.Instance.RegistryRoot := LOriginal;
+      LLegacy := TRegistry.Create(KEY_WRITE);
+      try
+        LLegacy.RootKey := HKEY_CURRENT_USER;
+        Check(LLegacy.OpenKey(LOriginal + '\PermissionsV2', True), 'create old profile');
+        LLegacy.WriteString('compile', 'always');
+      finally
+        LLegacy.Free;
+      end;
+      AcceptPolicy := False;
+      Check(TDAIPermissionStore.GetLevel(pcCompile, '') = plAsk, 'Legacy BDS profile requires confirmation');
+      AcceptPolicy := True;
+      DAIRetryPolicyReview;
+      Check(TDAIPermissionStore.GetLevel(pcCompile, '') = plAlways, 'Approved old profile becomes global');
+      AcceptPolicy := False;
+      TDAISettings.Instance.RegistryRoot := 'Software\Embarcadero\OtherBDS\37.0\DAI';
+      Check(TDAIPermissionStore.GetLevel(pcCompile, '') = plAlways, 'Other IDE version and profile share global approval');
+      LProject := TPath.Combine(FixtureDirectory, 'CrossProfile.dproj');
+      TDAIPermissionStore.SetLevel(pcExecute, LProject, plAlways);
+      TDAISettings.Instance.RegistryRoot := LOriginal;
+      Check(TDAIPermissionStore.GetLevel(pcExecute, LProject) = plAlways, 'Project trust survives IDE switch');
+    finally
+      TDAISettings.Instance.RegistryRoot := LRoot;
+      TDAISettings.Instance.IsolatedHive := False;
+      Check(RegOverridePredefKey(HKEY_CURRENT_USER, 0) = ERROR_SUCCESS, 'restore original registry mapping');
+    end;
+  finally
+    LRegistry.Free;
+  end;
+end;
+
 procedure CleanupRegistry;
 var
   LRegistry: TRegistry;
@@ -559,6 +711,8 @@ begin
     FixtureDirectory := TPath.Combine(TPath.GetTempPath, 'DAI-PermissionOptions-' + GUIDToString(LGuid));
     TDirectory.CreateDirectory(FixtureDirectory);
     try
+      DAIConfirmPolicy := ReviewPolicy;
+      AcceptPolicy := True;
       TestInheritanceAndRuntime;
       TestPolicyPreservation;
       TestMalformedAndWriteFailure;
@@ -567,6 +721,8 @@ begin
       TestAccessSummary;
       TestWorkspace;
       TestGroupManager;
+      TestPolicyTrust;
+      TestWindowsProof;
       Writeln('OK: ', CheckCount, ' permission option checks');
     finally
       CleanupRegistry;

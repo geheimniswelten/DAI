@@ -13,6 +13,7 @@ type
     Token: string;
     class function Instance: TDAISettings; static;
     procedure Load;
+    procedure ReviewDirectoryPolicy;
     procedure RefreshConnectionSettings;
     class var RefreshCount: Integer;
     class var RefreshPending: Boolean;
@@ -32,6 +33,10 @@ begin
     FInstance.Token := 'isolated-runtime-fixture';
   end;
   Result := FInstance;
+end;
+
+procedure TDAISettings.ReviewDirectoryPolicy;
+begin
 end;
 
 procedure TDAISettings.Load;

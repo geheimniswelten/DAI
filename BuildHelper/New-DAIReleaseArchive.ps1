@@ -9,11 +9,13 @@ param(
     [string[]]$Target,
 
     [string]$BuildRoot = (Join-Path (Split-Path -Parent $PSScriptRoot) 'Build'),
-    [string]$OutputPath
+    [string]$OutputPath,
+    [switch]$Force
 )
 
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'Build.Registration.ps1')
+. (Join-Path $PSScriptRoot 'Build.Release.ps1')
 $projectRoot = Split-Path -Parent $PSScriptRoot
 
 if (-not $OutputPath) { $OutputPath = Join-Path $projectRoot "dist\DAI-$Version.zip" }
@@ -26,12 +28,11 @@ $files = [ordered]@{
     'DelphiCompileHelper-ReadMe.md' = Join-Path $PSScriptRoot 'DelphiCompileHelper-ReadMe.md'
 }
 Assert-TargetBinary -Path $files['DelphiRegisterHelper.exe'] -TargetPlatform Win32 -IsPackage $false
-$packageNames = @{ '11' = 'DAI280.bpl'; '12' = 'DAI290.bpl'; '13' = 'DAI370.bpl' }
 foreach ($item in $Target) {
     $delphiVersion, $platform = $item -split '-', 2
     $platform = if ($platform -ieq 'Win64') { 'Win64' } else { 'Win32' }
     $platformDirectory = Join-Path $BuildRoot "_$platform"
-    $packageName = $packageNames[$delphiVersion]
+    $packageName = "DAI$($packageSuffix[$delphiVersion]).bpl"
     $package = Join-Path $platformDirectory $packageName
     Assert-TargetBinary -Path $package -TargetPlatform $platform -IsPackage $true
     $files["$platform/$packageName"] = $package
@@ -63,7 +64,11 @@ try {
         finally { $archive.Dispose() }
     }
     finally { $stream.Dispose() }
-    [IO.File]::Move($temporaryPath, $archivePath)
+    # Keep an earlier ZIP intact until the replacement is complete.
+    if ($Force -and [IO.File]::Exists($archivePath)) {
+        [IO.File]::Replace($temporaryPath, $archivePath, [NullString]::Value)
+    }
+    else { [IO.File]::Move($temporaryPath, $archivePath) }
 }
 finally {
     if ([IO.File]::Exists($temporaryPath)) { [IO.File]::Delete($temporaryPath) }

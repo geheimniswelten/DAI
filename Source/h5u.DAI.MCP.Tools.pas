@@ -132,6 +132,22 @@ begin
   end;
 end;
 
+// Use a known operation name for both the permission prompt and dispatch.
+function CheckedAction(const AArguments: TJSONObject; const AAllowed: array of string): string;
+var
+  LInput, LAction: string;
+begin
+  LInput := RequiredArgumentString(AArguments, 'action');
+  if (Length(LInput) <= 64) and (Pos(#0, LInput) = 0) then
+  begin
+    LInput := LowerCase(Trim(LInput));
+    for LAction in AAllowed do
+      if LInput = LAction then
+        Exit(LAction);
+  end;
+  raise EArgumentException.Create('Ungültige Aktion. Zulässig sind ' + string.Join(', ', AAllowed) + '.');
+end;
+
 function StrictArgumentInteger(const AArguments: TJSONObject; const AName: string; const ADefault, AMinimum, AMaximum: Integer): Integer;
 var
   LValue: TJSONValue;
@@ -702,6 +718,7 @@ var
   LIndexScope, LIndexIdentity: string;
   LIndexParameters: TJSONObject;
   LBuildFirst: Boolean;
+  LClient: string;
   LCursorResult: TJSONObject;
   LContext: TDAIRequestContext;
   LDebuggerContext: TDAIRequestContext;
@@ -828,7 +845,7 @@ begin
 
   if SameText(AName, 'ide_window_control') then
   begin
-    LAction := LowerCase(Trim(ArgumentString(AArguments, 'action')));
+    LAction := CheckedAction(AArguments, ['minimize', 'restore', 'foreground', 'background', 'close']);
     if LAction = 'close' then
       TDAIIDEControl.RequireClosePermission;
     RequirePermission(pcIDEOptions, 'Delphi-IDE-Fenster steuern: ' + LAction, '', LContext);
@@ -1485,7 +1502,7 @@ begin
         RequirePermission(pcExecute, 'Status der nativen Debuggeraktion lesen', LRequestId, LContext);
         Exit(TDAIExpressionUIService.Status(LRequestId));
       end;
-    LAction := LowerCase(Trim(RequiredArgumentString(AArguments, 'action')));
+    LAction := CheckedAction(AArguments, ['add_watch', 'watch_at_cursor', 'evaluate_modify', 'inspect_at_cursor']);
     LFileName := TDAIExpressionUIService.CurrentFileName;
     if LFileName = '' then
       raise EInvalidOperation.Create('Die Debugger-Editoraktion erfordert einen aktiven Quelleditor.');
@@ -1543,8 +1560,9 @@ begin
   if SameText(AName, 'debugger_control') then
   begin
     LContext.ProjectKey := '';
-    RequirePermission(pcExecute, 'Debugger steuern: ' + ArgumentString(AArguments, 'action'), '', LContext);
-    Exit(TDAIDebuggerService.Control(ArgumentString(AArguments, 'action')));
+    LAction := CheckedAction(AArguments, ['pause', 'continue', 'step_into', 'step_over', 'step_out', 'detach']);
+    RequirePermission(pcExecute, 'Debugger steuern: ' + LAction, '', LContext);
+    Exit(TDAIDebuggerService.Control(LAction));
   end;
 
   if SameText(AName, 'clients_registration_status') then
@@ -1555,16 +1573,16 @@ begin
 
   if SameText(AName, 'clients_register') then
   begin
-    RequirePermission(pcIDEOptions, 'DAI beim KI-Client registrieren: ' + ArgumentString(AArguments, 'client', 'all'),
-      TDAICodexRegistration.UserProfileDirectory, LContext);
-    Exit(TDAIClientRegistration.RegisterFiles(ArgumentString(AArguments, 'client')));
+    LClient := TDAIClientRegistration.CheckedClient(StrictArgumentString(AArguments, 'client', 'all'));
+    RequirePermission(pcIDEOptions, 'DAI beim KI-Client registrieren: ' + LClient, TDAICodexRegistration.UserProfileDirectory, LContext);
+    Exit(TDAIClientRegistration.RegisterFiles(LClient));
   end;
 
   if SameText(AName, 'clients_unregister') then
   begin
-    RequirePermission(pcIDEOptions, 'DAI beim KI-Client deregistrieren: ' + ArgumentString(AArguments, 'client', 'all'),
-      TDAICodexRegistration.UserProfileDirectory, LContext);
-    Exit(TDAIClientRegistration.UnregisterFiles(ArgumentString(AArguments, 'client')));
+    LClient := TDAIClientRegistration.CheckedClient(StrictArgumentString(AArguments, 'client', 'all'));
+    RequirePermission(pcIDEOptions, 'DAI beim KI-Client deregistrieren: ' + LClient, TDAICodexRegistration.UserProfileDirectory, LContext);
+    Exit(TDAIClientRegistration.UnregisterFiles(LClient));
   end;
 
   if SameText(AName, 'options_search') then

@@ -15,6 +15,7 @@ type
 
   TDAIPermissionDialog = class sealed
   public
+    class function ConfirmPolicy(const AScope, ADetails: string): Boolean; static;
     class function ConfirmBuild(const ATitle, ADetails: string): Boolean; static;
     class function ConfirmExternal(const AAction: TDAIExternalAction; const AFileName, AOtherFiles: string): Boolean; static;
     class function ReviewGroup(const AProject, AGroup, APrevious: string): TDAIGroupDecision; static;
@@ -34,6 +35,7 @@ uses
   Winapi.Windows,
   System.Classes,
   ToolsAPI,
+  h5u.DAI.Permissions.Store,
   h5u.DAI.Windows.Inspection,
   h5u.DAI.Localization;
 
@@ -1084,7 +1086,7 @@ begin
   end;
 end;
 
-class function TDAIPermissionDialog.ConfirmBuild(const ATitle, ADetails: string): Boolean;
+function ConfirmProtected(const ATitle, AText, ADetails, AAccept: string): Boolean;
 var
   LDialog: TTaskDialog;
   LObserver: TPermissionWindowObserver;
@@ -1103,13 +1105,10 @@ begin
       LDialog.CommonButtons := [];
       LDialog.Flags := [tfAllowDialogCancellation, tfUseCommandLinks, tfExpandedByDefault];
       LDialog.Title := ATitle;
-      LDialog.Text := DAIText('Build-Befehle können Programme mit Ihren Windows-Rechten ausführen. Bitte die Angaben vor der Freigabe prüfen.',
-        'Build commands can run programs with your Windows permissions. Review the details before allowing this request.',
-        'Les commandes de compilation peuvent exécuter des programmes avec vos droits Windows. Vérifiez les détails avant de les autoriser.',
-        'ビルドコマンドは現在の Windows 権限でプログラムを実行できます。許可する前に詳細を確認してください。');
+      LDialog.Text := AText;
       LDialog.ExpandedText := ADetails;
       AddCommandButton(LDialog, DAIText('Ablehnen', 'Deny', 'Refuser', '拒否'), '', mrDAIDeny, True);
-      AddCommandButton(LDialog, DAIText('Einmal erlauben', 'Allow once', 'Autoriser une fois', '今回のみ許可'), '', mrDAIOnce);
+      AddCommandButton(LDialog, AAccept, '', mrDAIOnce);
       Result := LDialog.Execute and (LDialog.ModalResult = mrDAIOnce);
     finally
       LDialog.Free;
@@ -1117,6 +1116,58 @@ begin
   finally
     LObserver.Free;
   end;
+end;
+
+class function TDAIPermissionDialog.ConfirmBuild(const ATitle, ADetails: string): Boolean;
+begin
+  Result := ConfirmProtected(ATitle, DAIText('Build-Befehle können Programme mit Ihren Windows-Rechten ausführen. Bitte die Angaben vor der Freigabe prüfen.',
+      'Build commands can run programs with your Windows permissions. Review the details before allowing this request.',
+      'Les commandes de compilation peuvent exécuter des programmes avec vos droits Windows. Vérifiez les détails avant de les autoriser.',
+      'ビルドコマンドは現在の Windows 権限でプログラムを実行できます。許可する前に詳細を確認してください。'),
+    ADetails, DAIText('Einmal erlauben', 'Allow once', 'Autoriser une fois', '今回のみ許可'));
+end;
+
+function PolicyDisplayText(const AValue: string; const AAllowLines: Boolean): string;
+var
+  LChar: Char;
+  LText: TStringBuilder;
+begin
+  LText := TStringBuilder.Create;
+  try
+    for LChar in AValue do
+      case Ord(LChar) of
+        10, 13:
+          if AAllowLines then
+            LText.Append(LChar)
+          else
+            LText.Append('\u' + IntToHex(Ord(LChar), 4));
+        0..9, 11, 12, 14..31, 127..159, $061C, $200B..$200F, $2028..$202E, $2060..$206F, $FEFF:
+          LText.Append('\u' + IntToHex(Ord(LChar), 4));
+        else
+          LText.Append(LChar);
+      end;
+    Result := LText.ToString;
+  finally
+    LText.Free;
+  end;
+end;
+
+class function TDAIPermissionDialog.ConfirmPolicy(const AScope, ADetails: string): Boolean;
+var
+  LTitle, LWarning, LDetails, LAccept: string;
+begin
+  if (Trim(AScope) = '') or (Trim(ADetails) = '') then
+    Exit(False);
+  LTitle := DAIText('DAI-Berechtigungen übernehmen?', 'Apply DAI permissions?', 'Appliquer les autorisations DAI ?', 'DAI の権限を適用しますか？');
+  LWarning := DAIText(
+    'Die Signatur fehlt oder ist ungültig. Prüfen Sie die Quelle und alle Rechte. Eine Freigabe gilt für diese Fassung unter Ihrem Windows-Konto.',
+    'The signature is missing or invalid. Review the source and all permissions. Approval applies to this version under your Windows account.',
+    'La signature est absente ou invalide. Vérifiez la source et les droits. Cette approbation vaut pour cette version sous votre compte Windows.',
+    '署名がないか無効です。提供元とすべての権限を確認してください。承認は現在の Windows アカウントでこの内容に対して有効になります。');
+  LDetails := DAIText('Quelle und Geltungsbereich', 'Source and scope', 'Source et portée', '提供元と適用範囲') + sLineBreak +
+    PolicyDisplayText(AScope, False) + sLineBreak + sLineBreak + PolicyDisplayText(ADetails, True);
+  LAccept := DAIText('Übernehmen und lokal bestätigen', 'Apply and trust locally', 'Appliquer et approuver localement', '適用してローカルで信頼する');
+  Result := ConfirmProtected(LTitle, LWarning, LDetails, LAccept);
 end;
 
 class function TDAIPermissionDialog.ConfirmExternal(const AAction: TDAIExternalAction; const AFileName, AOtherFiles: string): Boolean;
@@ -1249,5 +1300,11 @@ class function TDAIPermissionDialog.SelectForOptions(const ACategory: TDAIPermis
 begin
   Result := ExecutePermissionDialog(ACategory, '', '', AContext, True, ACurrentLevel, AResult);
 end;
+
+initialization
+  DAIConfirmPolicy := TDAIPermissionDialog.ConfirmPolicy;
+
+finalization
+  DAIConfirmPolicy := nil;
 
 end.

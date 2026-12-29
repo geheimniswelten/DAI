@@ -59,6 +59,7 @@ type
     class procedure Reset; static;
     function GenerateToken: string;
     function LocalizedProjectsDirectoryHint: string;
+    procedure ReviewDirectoryPolicy;
     procedure RefreshConnectionSettings;
     function ReadConnectionSettings(const AShared: Boolean; out APort: Integer; out AToken: string): Boolean; overload;
     function ReadConnectionSettings(const AShared: Boolean; out APort: Integer; out AToken: string; out AHTTPEnabled: Boolean): Boolean; overload;
@@ -216,6 +217,10 @@ begin
   FInstance.SavedManualClientRegistrations[False] := '';
   FInstance.SavedManualClientRegistrations[True] := '';
   FInstance.ManualClientsWriteCount := 0;
+end;
+
+procedure TDAISettings.ReviewDirectoryPolicy;
+begin
 end;
 
 procedure TDAISettings.RefreshConnectionSettings;

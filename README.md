@@ -137,7 +137,7 @@ laufen; Status erneut prüfen. Auch ohne Token funktionieren die lokalen Prozess
 Manueller Aufruf (der Client kommuniziert anschließend über STDIN/STDOUT):
 
 ```text
-DAI.McpBridge.exe --launcher --url http://127.0.0.1:7331/mcp --ide "C:\Program Files (x86)\Embarcadero\Studio\37.0\bin\bds.exe" --dai-version 1.2.44
+DAI.McpBridge.exe --launcher --url http://127.0.0.1:7331/mcp --ide "C:\Program Files (x86)\Embarcadero\Studio\37.0\bin\bds.exe" --dai-version 1.2.45
 ```
 
 Alle automatisch registrierten Starthelfer und die Angaben für die manuelle Registrierung enthalten mit `--dai-version` die DAI-Version der registrierenden IDE.
@@ -493,9 +493,9 @@ Die gleiche Wahl erscheint, wenn die bisherige Gruppe fehlt oder das Projekt aus
 
 Ein Verweis aus der Berechtigungsdatei allein genügt nicht. Er muss zur lokalen Zuordnung passen.
 
-DAI prüft bisher keine Signatur. Vor dem Öffnen fremder Projekte die mitgelieferten Berechtigungen prüfen.
-Der [Entwurf für die Signaturprüfung](docs/PermissionSignatures.md) beschreibt die geplante Bestätigung für Projekte und globale DAI-Standardrechte.
-Globale Entscheidungen liegen unter dem DAI-Registryprofil im Unterschlüssel `PermissionsV2`; alte Einstellungen werden nicht übernommen.
+DAI prüft Berechtigungen beim Laden. Bei fehlender oder ungültiger Bestätigung fragt die IDE, ob die angezeigten Rechte übernommen werden sollen.
+Die [lokale Bestätigung](docs/PermissionSignatures.md) gilt für dieses Windows-Konto über alle Delphi-Versionen und IDE-Profile hinweg.
+Globale Rechte liegen unter `HKCU\Software\DelphiAI\DAI\PermissionsV2`. DAI übernimmt bisherige Profilrechte nach ausdrücklicher Bestätigung.
 „Default“ erbt den globalen Standard. Eine explizite Projektvorgabe hat Vorrang vor globalen dauerhaften und Laufzeitfreigaben.
 „Verweigern“, „Nur einmal“ und „Session“ sind Laufzeitentscheidungen; „Nie“, „Nachfragen“ und „Immer“ werden gespeichert.
 Die Optionsseite zeigt globale Werte und Projekt-Ausnahmen nebeneinander. Änderungen bleiben bis zum Speichern ein Entwurf; Abbrechen verwirft sie.
@@ -508,7 +508,7 @@ Die Verzeichnisfreigaben legen fest, wo DAI arbeiten darf. Zusätzlich gelten di
 - **Projekt oder Gruppe** erlaubt zusätzliche absolute oder relative Ordner. Relative Angaben beziehen sich immer auf den Ordner der Projekt- oder Gruppendatei.
   Für den gesamten Arbeitsbereich lässt sich die Grenze um eine (`..\`) oder zwei Ebenen (`..\..\`) nach oben verschieben.
   Eine Freigabe des ganzen Benutzerprofils, Laufwerks oder einer ganzen Netzwerkfreigabe ist ausgeschlossen.
-- DAI speichert diese Verzeichnisse und die erste Gruppenzuordnung pro Windows-Benutzer und Delphi-Profil unter `PermissionsV2\Workspace`.
+- DAI speichert diese Verzeichnisse und die erste Gruppenzuordnung pro Windows-Benutzer unter `HKCU\Software\DelphiAI\DAI\PermissionsV2\Workspace`.
   Das Kopieren eines Projekts überträgt damit keine zusätzlichen Verzeichnisfreigaben.
 - Für `project_create`, `project_open` und das Anlegen neuer Projekt- oder Gruppendateien zählen nur die globalen Verzeichnisfreigaben.
   Bei einer Gruppe prüft DAI auch deren Projektpfade. Liegt ein Pfad außerhalb oder bleibt die Projektliste unklar, fragt DAI vor dem Wechsel in der IDE nach.
@@ -1554,13 +1554,31 @@ IDE-Architektur. Ein verfügbarer Win64-Compiler allein genügt zum Bauen mit `-
 Ein fertiges GitHub-Release entpacken und [`Register-DAI.cmd`](docs/Release-Installation.md) öffnen. Die Batch übergibt die enthaltenen BPLs an
 `DelphiRegisterHelper.exe`. Im Dialog wählst du Delphi-Version, IDE-Architektur und Profil pro Package. Die ZIP enthält auch die Helper-ReadMe.
 
-Wer Release-Artefakte erstellt, kann nach den gewünschten Release-Builds die ausgewählten Ziele zu einer ZIP-Datei zusammenfassen.
+### Release-ZIP und GitHub
+
+Für eine ZIP mit allen installierten IDE-Versionen `Build+Register.cmd` öffnen und **B** wählen.
+Nach einem erfolgreichen Release-Build erzeugt `Build.ps1` automatisch `dist/DAI-<Version>.zip`.
+Die Version stammt aus `CDAIVersion`. Das Archiv enthält die in diesem Lauf gebauten IDE-Packages und je eine Bridge pro Architektur
+in `Win32` und `Win64`. Delphi 11 bietet nur eine Win32-IDE.
+
+Auch **A**, **N** und direkte Release-Einzelbuilds ersetzen die ZIP derselben Version nach erfolgreichem Abschluss.
+Bei **N** enthält sie daher nur die neueste installierte Delphi-Version. Debug-Builds, **R**, übersprungene Einzelbuilds
+und fehlgeschlagene Durchläufe lassen ein vorhandenes Archiv unverändert.
+
+`RELEASE.cmd` schlägt die aktuelle DAI-Version vor und verwendet genau die ZIP dieser Version.
+Es liest die enthaltenen Delphi-Versionen und IDE-Architekturen aus dem Archiv und ergänzt den Release-Text,
+auch bei einer eigenen Vorlage. Vor der Bestätigung zeigt es den fertigen Text an. Eine beispielhafte Ergänzung lautet
+
+> Packages für Delphi 11 (Win32), Delphi 13 (Win32, Win64).
+
+Für eine manuelle Auswahl aus bereits gebauten Dateien steht weiterhin das Archivskript zur Verfügung.
+Mit `-Force` ersetzt es eine vorhandene ZIP.
 
 ```powershell
-.\BuildHelper\New-DAIReleaseArchive.ps1 -Version 1.2.44 -Target 11-Win32,13-Win32,13-Win64
+.\BuildHelper\New-DAIReleaseArchive.ps1 -Version 1.2.45 -Target 11-Win32,13-Win32,13-Win64
 ```
 
-Das Beispiel übernimmt die Binaries aus `Build/_Win32` und `Build/_Win64`. In `dist/DAI-1.2.44.zip` heißen die Ordner `Win32` und `Win64`. Für den Upload mit `RELEASE.cmd` lässt sich GitHub CLI bei Bedarf
+Das Beispiel übernimmt die Binaries aus `Build/_Win32` und `Build/_Win64`. Für den Upload mit `RELEASE.cmd` lässt sich GitHub CLI bei Bedarf
 über [`Install-GitHub-CLI.cmd`](Install-GitHub-CLI.cmd) installieren. Die Batch verwendet Chocolatey (`gh`), wenn es verfügbar ist,
 ansonsten WinGet (`GitHub.cli`). Eine vorhandene Installation wird weiterverwendet.
 
@@ -1589,7 +1607,7 @@ Alternativ kann `Build.ps1` das Package nach einem erfolgreichen Build für den 
 .\BuildHelper\Build.ps1 -Configuration Release -Platform IDE -DelphiVersion 13 -Register
 ```
 
-`-Register` ist optional; ohne diesen Schalter baut das Skript ausschließlich. `DelphiCompileHelper.exe` registriert die neu erzeugte und geprüfte BPL im BDS-Standardprofil des aktuellen Benutzers
+`-Register` aktiviert die optionale Registrierung. `DelphiCompileHelper.exe` registriert die neu erzeugte und geprüfte BPL im BDS-Standardprofil des aktuellen Benutzers
 für die passende Delphi-Version und IDE-Architektur. Er wird erst nach allen angeforderten Package- und Bridge-Builds aufgerufen.
 Alte DAI-Einträge aus früheren Ausgabeordnern dieses Checkouts werden migriert. Für den Wechsel von einer anderen DAI-Installation
 auf diesen Checkout lässt sich der Eintrag über `Register-DAI.cmd` gezielt aktualisieren.

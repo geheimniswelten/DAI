@@ -5,7 +5,10 @@
 uses
   System.Classes,
   System.Generics.Collections,
+  System.Hash,
   System.IOUtils,
+  System.Win.Registry,
+  Winapi.Windows,
   System.JSON,
   System.SysUtils,
   ToolsAPI,
@@ -1147,6 +1150,108 @@ begin
   TDAIWorkspace.Save('', LRule);
 end;
 
+var
+  ReviewCount: Integer;
+  ReviewDetails, ChangeDuringReview: string;
+  ReviewAccepted: Boolean;
+
+const
+  CWorkspaceSuffix = '\PermissionsV2\Workspace';
+
+procedure WriteWorkspaceFixture(const ARoot, AName, AValue: string);
+var
+  LRegistry: TRegistry;
+begin
+  LRegistry := TRegistry.Create(KEY_READ or KEY_WRITE);
+  try
+    LRegistry.RootKey := HKEY_CURRENT_USER;
+    Check(LRegistry.OpenKey(ARoot + CWorkspaceSuffix, True), 'open synthetic workspace registry');
+    LRegistry.WriteString(AName, AValue);
+  finally
+    LRegistry.Free;
+  end;
+end;
+
+function ReviewWorkspace(const AScope, ADetails: string): Boolean;
+begin
+  Inc(ReviewCount);
+  ReviewDetails := ADetails;
+  if ChangeDuringReview <> '' then
+    WriteWorkspaceFixture(TDAISettings.Instance.RegistryRoot, 'Global', ChangeDuringReview);
+  Result := ReviewAccepted;
+end;
+
+procedure CheckWorkspaceReview;
+var
+  LProfile, LGroup, LOther, LProject, LName, LRule: string;
+  LRegistry: TRegistry;
+  LDenied: Boolean;
+begin
+  // Isolate both the shared Windows-user key and the synthetic BDS profile in an empty test hive.
+  LProfile := TDAISettings.Instance.RegistryRoot;
+  Check(LProfile.StartsWith('Software\DAI\ProjectGroupTests\{'), 'temporary test registry location');
+  LRegistry := TRegistry.Create(KEY_ALL_ACCESS);
+  try
+    LRegistry.RootKey := HKEY_CURRENT_USER;
+    Check(LRegistry.OpenKey(LProfile + '\Isolated', True), 'create isolated workspace registry');
+    Check(RegOverridePredefKey(HKEY_CURRENT_USER, LRegistry.CurrentKey) = ERROR_SUCCESS, 'override HKCU for this process');
+    try
+      TDAISettings.Instance.RegistryRoot := 'Software\Embarcadero\BDS\22.0\DAI';
+      DAIConfirmPolicy := ReviewWorkspace;
+      LProject := TPath.Combine(FixtureRoot, 'Approval.dproj');
+      LGroup := TPath.Combine(FixtureRoot, 'Approval.groupproj');
+      LOther := TPath.Combine(FixtureRoot, 'Replacement.groupproj');
+      LName := 'Group_Scope_' + THashSHA2.GetHashString(LProject.ToUpperInvariant);
+      WriteWorkspaceFixture(TDAISettings.Instance.RegistryRoot, LName, LGroup);
+      Check(TDAIWorkspace.FirstGroup(LProject) = '', 'declined legacy membership is inactive');
+      Check((ReviewCount = 1) and ReviewDetails.Contains(LProject) and ReviewDetails.Contains(LGroup), 'group review names both files');
+      TDAIWorkspace.RememberGroup(LProject, LOther);
+      LDenied := False;
+      try
+        TDAIWorkspace.RememberGroup(LProject, LOther, True);
+      except
+        on EInvalidOperation do
+          LDenied := True;
+      end;
+      Check(LDenied, 'declined membership blocks even an explicit replacement until reviewed');
+      DAIRetryPolicyReview;
+      ReviewAccepted := True;
+      Check(TDAIWorkspace.FirstGroup(LProject) = LGroup, 'approval migrates the original group link');
+      WriteWorkspaceFixture(TDAISettings.Instance.RegistryRoot, LName, LOther);
+      Check((TDAIWorkspace.FirstGroup(LProject) = LGroup) and (ReviewCount = 2), 'shared verified link has priority over legacy changes');
+      LRule := '{"owner":"","parents":0,"default":false,"directories":';
+      WriteWorkspaceFixture(TDAISettings.Instance.RegistryRoot, 'Global', LRule + '"C:\\"}');
+      Check(Length(TDAIWorkspace.Roots('')) = 0, 'drive-wide access is rejected before review');
+      Check(ReviewCount = 2, 'invalid root produces no dialog');
+      WriteWorkspaceFixture(TDAISettings.Instance.RegistryRoot, 'Global', LRule + '"C:\\Reviewed"}');
+      ChangeDuringReview := LRule + '"C:\\Changed"}';
+      Check(Length(TDAIWorkspace.Roots('')) = 0, 'replacement during review invalidates migration');
+      Check((ReviewCount = 3) and ReviewDetails.Contains('C:\Reviewed') and not ReviewDetails.Contains('C:\Changed'), 'review shows resolved directories');
+      ChangeDuringReview := '';
+      Check(TDAIWorkspace.Contains('', 'C:\Changed\Example.dproj') and (ReviewCount = 4), 'replaced rule requires its own approval');
+      WriteWorkspaceFixture(TDAISettings.Instance.RegistryRoot, 'Global', LRule + '"C:\\Old"}');
+      Check(TDAIWorkspace.Contains('', 'C:\Changed\Example.dproj') and (ReviewCount = 4), 'shared workspace has priority after migration');
+      WriteWorkspaceFixture(DAIPolicyRoot(TDAISettings.Instance.RegistryRoot), 'Global', LRule + '"C:\\Edited"}');
+      ReviewAccepted := False;
+      Check(not TDAIWorkspace.Contains('', 'C:\Edited\Example.dproj'), 'shared rule tampering fails closed');
+      LDenied := False;
+      try
+        TDAIWorkspace.Save('', Default(TDAIWorkspaceRule));
+      except
+        on EInvalidOperation do
+          LDenied := True;
+      end;
+      Check(LDenied, 'saving another rule cannot sign or replace a declined workspace');
+    finally
+      DAIConfirmPolicy := nil;
+      TDAISettings.Instance.RegistryRoot := LProfile;
+      Check(RegOverridePredefKey(HKEY_CURRENT_USER, 0) = ERROR_SUCCESS, 'restore original test root');
+    end;
+  finally
+    LRegistry.Free;
+  end;
+end;
+
 procedure CreateFixtures;
 var
   LGuid: TGUID;
@@ -1179,6 +1284,7 @@ begin
       NavigateSourcePositions;
       CheckGroupPolicies;
       CheckDirectoryConsent;
+      CheckWorkspaceReview;
       Writeln('OK: ', CheckCount, ' isolated native project-group checks (', SizeOf(Pointer) * 8, '-bit)');
     finally
       Host.Reset;

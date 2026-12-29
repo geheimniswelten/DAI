@@ -197,6 +197,7 @@ begin
   FLastServerError := '';
   try
     TDAISettings.Instance.Load;
+    TDAISettings.Instance.ReviewDirectoryPolicy;
     if TDAISettings.Instance.Enabled then
       StartServer;
   except

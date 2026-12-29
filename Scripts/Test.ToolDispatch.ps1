@@ -26,13 +26,14 @@ function Extract-One([string]$pattern, [string]$description) {
     return $matchesFound[0].Groups['body'].Value
 }
 
-# Scope: this compiles the actual window dispatch branch, ArgumentString and
+# Scope: compile the actual window and debugger dispatch branches, argument helpers and
 # RequirePermission, not the complete MCP catalog/transport or unrelated OTA
 # services. Their original source bytes are inserted without rewriting logic.
-# Only the permission authority and final window action are isolated doubles.
+# Only the permission authority and final actions are isolated doubles.
 $argumentString = Extract-One '(?<body>function ArgumentString\(.*?\r\nend;\r\n)(?=\r\nfunction ArgumentBoolean\()' 'ArgumentString'
 $requirePermission = Extract-One '(?<body>procedure RequirePermission\(.*?\r\nend;\r\n)(?=\r\nprocedure RequireFileReadPermission\()' 'RequirePermission'
 $branch = Extract-One "(?<body>  if SameText\(AName, 'ide_window_control'\) then\r\n.*?)(?=  if SameText\(AName, 'ide_logs_read'\) then)" 'window branch'
+$debuggerBranch = Extract-One "(?<body>  if SameText\(AName, 'debugger_control'\) then\r\n.*?)(?=  if SameText\(AName, 'clients_registration_status'\) then)" 'debugger branch'
 $callHeader = Extract-One '(?<body>class function TDAIMCPTools\.CallTool\(.*?\r\nvar\r\n.*?)(?=\r\nbegin\r\n)' 'CallTool declarations'
 $actionDeclaration = [regex]::Match($callHeader, '(?m)^  LAction, LImageSource: string;\r?$').Value.TrimEnd("`r")
 $contextDeclaration = [regex]::Match($callHeader, '(?m)^  LContext: TDAIRequestContext;\r?$').Value.TrimEnd("`r")
@@ -51,6 +52,12 @@ uses
   System.JSON,
   h5u.DAI.Types;
 
+type
+  TDAIDebuggerService = class sealed
+    class var ControlCalls: Integer;
+    class function Control(const AAction: string): TJSONObject; static;
+  end;
+
 function DispatchWindowControl(const AName: string; const AArguments: TJSONObject; const AContext: TDAIRequestContext): TJSONObject;
 
 implementation
@@ -62,6 +69,13 @@ uses
 
 '@
 $wrapperStart = @'
+class function TDAIDebuggerService.Control(const AAction: string): TJSONObject;
+begin
+  Inc(ControlCalls);
+  Result := TJSONObject.Create;
+  Result.AddPair('action', AAction);
+end;
+
 function DispatchWindowControl(const AName: string; const AArguments: TJSONObject; const AContext: TDAIRequestContext): TJSONObject;
 var
 '@
@@ -71,7 +85,7 @@ begin
 
 '@
 $footer = @'
-  raise EArgumentException.Create('This isolated fixture only exposes ide_window_control.');
+  raise EArgumentException.Create('Unknown dispatch test tool.');
 end;
 
 end.
@@ -81,10 +95,10 @@ end.
 $crlf = "`r`n"
 $generatedText = ($header -replace '\r?\n', $crlf) + $crlf + $argumentString + $crlf + $requirePermission + $crlf +
     ($wrapperStart -replace '\r?\n', $crlf) + $crlf + $actionDeclaration + $crlf + $contextDeclaration + $crlf +
-    ($wrapperBody -replace '\r?\n', $crlf) + $crlf + $branch + ($footer -replace '\r?\n', $crlf) + $crlf
+    ($wrapperBody -replace '\r?\n', $crlf) + $crlf + $branch + $debuggerBranch + ($footer -replace '\r?\n', $crlf) + $crlf
 if (-not $generatedText.Contains($argumentString) -or -not $generatedText.Contains($requirePermission) -or
-    -not $generatedText.Contains($branch)) {
-    throw 'The generated fixture must contain all three original source regions verbatim.'
+    -not $generatedText.Contains($branch) -or -not $generatedText.Contains($debuggerBranch)) {
+    throw 'The generated fixture must contain all original source regions verbatim.'
 }
 New-Item -ItemType Directory -Force -Path $generatedDirectory | Out-Null
 $generatedPath = Join-Path $generatedDirectory 'DAI.ToolDispatch.ProductionBranch.pas'

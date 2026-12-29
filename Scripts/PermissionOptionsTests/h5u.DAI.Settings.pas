@@ -8,6 +8,7 @@ type
     class var FInstance: TDAISettings;
   public
     RegistryRoot: string;
+    IsolatedHive: Boolean;
     LocalizedProjectsDirectoryHint: string;
     class constructor Initialize;
     class destructor Finalize;
@@ -36,7 +37,7 @@ end;
 
 class function TDAISettings.Instance: TDAISettings;
 begin
-  if not FInstance.RegistryRoot.StartsWith('Software\DAI\PermissionOptionsTests\') then
+  if not FInstance.IsolatedHive and not FInstance.RegistryRoot.StartsWith('Software\DAI\PermissionOptionsTests\') then
     raise EInvalidOperation.Create('The isolated permission test registry root has not been initialized.');
   Result := FInstance;
 end;

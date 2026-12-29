@@ -10,6 +10,7 @@ $repositoryDirectory = Split-Path -Parent $PSScriptRoot
 $buildHelperDirectory = Join-Path $repositoryDirectory 'BuildHelper'
 $projectSourceDirectory = Join-Path $repositoryDirectory 'Projects'
 . (Join-Path $buildHelperDirectory 'Build.Registration.ps1')
+. (Join-Path $buildHelperDirectory 'Build.Release.ps1')
 
 class BuildRegistrationTestKey {
     [string] $SubKey
@@ -165,7 +166,7 @@ function Invoke-BuildRegistrationFixtureCompiler {
         $state.Queries.Add($Arguments[1])
         if ($state.Mode -eq 'probe-error' -and $version -eq '13') { $global:LASTEXITCODE = 1; return }
         if (($state.Mode -eq 'newest-older' -and $version -eq '13') -or
-            $state.Mode -eq 'no-ides' -or $version -eq '12' -or ($version -eq '11' -and $arch -eq 'x64') -or
+            $state.Mode -eq 'no-ides' -or ($version -eq '12' -and $state.Mode -ne 'complete') -or ($version -eq '11' -and $arch -eq 'x64') -or
             ($state.Mode -eq 'x64-only' -and $arch -eq 'x86')) { $global:LASTEXITCODE = 4 }
         return
     }
@@ -245,6 +246,23 @@ function Test-BuildPipeline {
     [System.IO.Directory]::CreateDirectory($fixtureProjects) | Out-Null
     Copy-Item -LiteralPath (Join-Path $buildHelperDirectory 'Build.ps1') -Destination (Join-Path $fixtureBuildHelper 'Build.ps1')
     Copy-Item -LiteralPath (Join-Path $buildHelperDirectory 'Build.Output.ps1') -Destination (Join-Path $fixtureBuildHelper 'Build.Output.ps1')
+    foreach ($name in 'Build.Release.ps1','New-DAIReleaseArchive.ps1','DelphiCompileHelper-ReadMe.md') {
+        Copy-Item -LiteralPath (Join-Path $buildHelperDirectory $name) -Destination $fixtureBuildHelper
+    }
+    foreach ($name in 'Register-DAI.cmd','LICENSE.md','docs\Release-Installation.md') {
+        $dest = Join-Path $fixtureProject $name
+        [void][IO.Directory]::CreateDirectory((Split-Path -Parent $dest))
+        Copy-Item -LiteralPath (Join-Path $repositoryDirectory $name) -Destination $dest
+    }
+    [void][IO.Directory]::CreateDirectory((Join-Path $fixtureProject 'Source'))
+    [IO.File]::WriteAllText((Join-Path $fixtureProject 'Source\h5u.DAI.Consts.pas'), "  CDAIVersion = '9.8.7';")
+    $archivePath = Join-Path $fixtureProject 'dist\DAI-9.8.7.zip'
+    if ($Mode -in 'all-build','first-fails') {
+        # An older archive and an unselected Delphi 12 package must never leak into a new release.
+        [void][IO.Directory]::CreateDirectory((Split-Path -Parent $archivePath))
+        [IO.File]::WriteAllText($archivePath, 'old')
+        New-TestBinary -Path (Join-Path $fixtureProject 'Build\_Win32\DAI290.bpl') -Package
+    }
     New-TestBinary -Path (Join-Path $fixtureBuildHelper 'DelphiRegisterHelper.exe')
     $fixtureHelper = Join-Path $fixtureBuildHelper 'DelphiCompileHelper.exe'
     New-TestBinary -Path $fixtureHelper
@@ -318,7 +336,10 @@ function Open-BdsUserRegistryKey {
     $failed = $false
     try {
         try { & (Join-Path $fixtureBuildHelper 'Build.ps1') @arguments | Out-Null }
-        catch { $failed = $true }
+        catch {
+            if (-not $ExpectFailure) { throw }
+            $failed = $true
+        }
     }
     finally { if ($null -ne $packageLock) { $packageLock.Dispose() } }
     Assert-Test ($flag -eq $env:DAI_HELPER_BUILD) "Pipeline '$Mode' restores its bridge build flag."
@@ -338,6 +359,51 @@ function Open-BdsUserRegistryKey {
         Assert-Test (-not (Test-Path -LiteralPath "$lockedOutput.deleted")) 'A helper error never triggers a second rename.'
     }
     $fixture = $global:DAIBuildRegistrationFixture
+    if ($Mode -eq 'first-fails') {
+        Assert-Test ([IO.File]::ReadAllText($archivePath) -eq 'old') 'A partial build leaves an earlier ZIP untouched.'
+    }
+    elseif ($ExpectFailure -or $Configuration -eq 'Debug' -or $ExpectedCommands -eq 0) {
+        Assert-Test (-not (Test-Path -LiteralPath $archivePath)) "Pipeline '$Mode' does not create an archive."
+    }
+    else {
+        $comment = Get-DAIReleaseComment $archivePath
+        $expected = switch ($Mode) {
+            { $_ -in 'all-build','all-register','legacy' } { 'Delphi 11 (Win32), Delphi 13 (Win32, Win64)' }
+            { $_ -in 'newest-older','win32-only-ide','cross-11' } { 'Delphi 11 (Win32)' }
+            'x64-only' { 'Delphi 13 (Win64)' }
+            'complete' { 'Delphi 11 (Win32), Delphi 12 (Win32, Win64), Delphi 13 (Win32, Win64)' }
+            default { 'Delphi 13 (Win32, Win64)' }
+        }
+        Assert-Test ($comment.EndsWith("$expected.")) "Pipeline '$Mode' lists exactly the built IDE targets."
+        $zip = [IO.Compression.ZipFile]::OpenRead($archivePath)
+        try {
+            $entries = @($zip.Entries | ForEach-Object { $_.FullName })
+            foreach ($arch in 'Win32','Win64') {
+                $bridges = @($entries -eq "$arch/DAI.McpBridge.exe")
+                Assert-Test ($bridges.Count -eq [int]$expected.Contains($arch)) "Pipeline '$Mode' has the expected $arch bridge count."
+            }
+        }
+        finally { $zip.Dispose() }
+        if ($Mode -eq 'all-build') {
+            $notes = Join-Path $fixtureProject 'notes.md'
+            $template = Join-Path $fixtureProject 'original.md'
+            $message = 'Changes & fixes (A/B)'
+            [IO.File]::WriteAllText($template, $message)
+            Write-DAIReleaseNotes -ArchivePath $archivePath -OutputPath $notes -Text 'custom'
+            Assert-Test ([IO.File]::ReadAllText($notes) -eq "custom`r`n`r`n$comment") 'Custom notes include the ZIP summary.'
+            Write-DAIReleaseNotes -ArchivePath $archivePath -OutputPath $notes -TemplateFile $template
+            Assert-Test ([IO.File]::ReadAllText($notes) -eq "$message`r`n`r`n$comment") 'Template notes include the ZIP summary.'
+            Assert-Test ([IO.File]::ReadAllText($template) -eq $message) 'The original notes template is unchanged.'
+
+            $zip = [IO.Compression.ZipFile]::Open($archivePath, 'Update')
+            try { $zip.GetEntry('Win64/DAI.McpBridge.exe').Delete() }
+            finally { $zip.Dispose() }
+            $rejected = $false
+            try { Get-DAIReleaseComment $archivePath | Out-Null }
+            catch { $rejected = $_.Exception.Message.Contains('Win64/DAI.McpBridge.exe') }
+            Assert-Test $rejected 'Release notes reject a package without its corresponding bridge.'
+        }
+    }
     if ($Action -eq 'R') {
         Assert-Test ($fixture.Queries.Count -eq 0) 'Manual registration works independently of the BDS installations.'
         if ($Mode -eq 'manual') {
@@ -550,6 +616,7 @@ try {
     Assert-Test ($disabled32[$previousShared32] -eq 'owned disabled state to preserve on failure') 'A failed helper call restores the previous disabled state.'
 
     Test-BuildPipeline -Mode all-build -Action B -ExpectedCommands 6
+    Test-BuildPipeline -Mode complete -Action B -ExpectedCommands 10
     Test-BuildPipeline -Mode all-register -Action A -ExpectedCommands 6 -ExpectedRegistrations 3
     Test-BuildPipeline -Mode legacy -Action legacy -ExpectedCommands 6 -ExpectedRegistrations 3
     Test-BuildPipeline -Mode newest -Action N -ExpectedCommands 4 -ExpectedRegistrations 2
@@ -575,6 +642,7 @@ try {
     Test-BuildPipeline -Mode second-bridge-failure -ExpectFailure $true -ExpectedCommands 4
     Test-BuildPipeline -Mode registration-failure -ExpectFailure $true -ExpectedCommands 4
     Test-BuildPipeline -Mode win32-only-ide -Version 11 -ExpectedRegistrations 1 -ExpectedCommands 2
+    Test-BuildPipeline -Mode cross-11 -Version 11 -Platform Both -Register $false -ExpectedCommands 4
     Test-BuildPipeline -Mode missing-x64-ide -Version 11 -Platform Both -ExpectFailure $true
     Test-BuildPipeline -Mode package-locked -Platform Win32 -ExpectFailure $true -ExpectedCommands 1
     Test-BuildPipeline -Mode bridge-locked -Platform Win32 -ExpectFailure $true -ExpectedCommands 2
@@ -615,6 +683,8 @@ try {
     foreach ($scriptPath in @((Join-Path $buildHelperDirectory 'Build.Registration.ps1'),
                               (Join-Path $buildHelperDirectory 'Build.Output.ps1'),
                               (Join-Path $buildHelperDirectory 'Build.StopBridge.ps1'),
+                              (Join-Path $buildHelperDirectory 'Build.Release.ps1'),
+                              (Join-Path $buildHelperDirectory 'New-DAIReleaseArchive.ps1'),
                               (Join-Path $buildHelperDirectory 'Build.ps1'))) {
         $tokens = $null
         $parseErrors = $null
