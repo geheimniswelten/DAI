@@ -43,7 +43,7 @@ foreach ($currentPlatform in $platforms) {
     $executables[$currentPlatform] = Join-Path $outputDirectory 'Test.ConnectionSettings.exe'
 }
 
-$testPrefix = 'Software\DelphiAI\DAI-Launcher-Tests\'
+$testPrefix = 'Software\DelphiAI\DAI-Launcher-Tests-'
 $registry = [Microsoft.Win32.RegistryKey]::OpenBaseKey(
     [Microsoft.Win32.RegistryHive]::CurrentUser, [Microsoft.Win32.RegistryView]::Registry64)
 
@@ -75,7 +75,7 @@ function Invoke-IsolatedConnectionCheck {
     }
     finally {
         [Environment]::SetEnvironmentVariable('DAI_LAUNCHER_TEST_HKCU_ROOT', $previousTestRoot, 'Process')
-        # The validated absolute registry target is exactly one GUID child in the
+        # The validated absolute registry target is exactly one GUID with the
         # dedicated test prefix, never the real DAI connection or IDE registry.
         $registry.DeleteSubKeyTree($testRoot, $false)
     }

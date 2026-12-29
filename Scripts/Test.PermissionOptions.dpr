@@ -4,6 +4,7 @@
 
 uses
   System.Classes,
+  System.Hash,
   System.IOUtils,
   System.JSON,
   System.SysUtils,
@@ -619,8 +620,8 @@ end;
 procedure TestWindowsProof;
 var
   LRegistry, LLegacy: TRegistry;
-  LNames: TStringList;
-  LScope, LKey, LProject, LRoot, LOriginal: string;
+  LBefore, LAfter: TRegKeyInfo;
+  LScope, LKey, LProject, LRoot, LOriginal, LDateKey, LProof, LToday: string;
 begin
   LRoot := TDAISettings.Instance.RegistryRoot;
   LScope := 'Fixture ' + LRoot;
@@ -629,17 +630,39 @@ begin
   Check(not DAIPolicyTrusted(LRoot, LScope, 'ab', 'test', False), 'Embedded NUL cannot shorten the protected content');
   Check(not DAIPolicyTrusted(LRoot, LScope + 'other', 'ab' + #0 + 'c', 'test', False), 'A different scope requires its own approval');
   LRegistry := TRegistry.Create(KEY_READ or KEY_WRITE);
-  LNames := TStringList.Create;
+  LKey := 'PolicyProof_' + THashSHA2.GetHashString(LScope);
+  LDateKey := 'PolicyLastUsed_' + THashSHA2.GetHashString(LScope);
+  LToday := FormatDateTime('yyyy-mm-dd', Date);
   try
     LRegistry.RootKey := HKEY_CURRENT_USER;
     Check(LRegistry.OpenKey(LRoot, False), 'open temporary trust root');
-    LRegistry.GetValueNames(LNames);
-    for LKey in LNames do
-      if LKey.StartsWith('PolicyProof_') then
-        LRegistry.WriteString(LKey, 'invalid');
+    LProof := LRegistry.ReadString(LKey);
+    Check(LRegistry.ReadString(LDateKey) = LToday, 'Proof has a local ISO date');
+    Check(LRegistry.DeleteValue(LDateKey), 'Simulate an older proof without a usage date');
+    Check(DAIPolicyTrusted(LRoot, LScope, 'ab' + #0 + 'c', 'test', False), 'Existing proof stays valid');
+    Check(LRegistry.ReadString(LDateKey) = LToday, 'Successful verification fills missing date');
+    LRegistry.WriteString(LDateKey, '2000-01-01');
+    Check(not DAIPolicyTrusted(LRoot, LScope, 'other', 'test', False), 'Modified content cannot refresh usage');
+    Check(LRegistry.ReadString(LDateKey) = '2000-01-01', 'Rejected content preserves date');
+    Check(DAIPolicyTrusted(LRoot, LScope, 'ab' + #0 + 'c', 'test', False), 'Old date does not expire proof');
+    Check(LRegistry.ReadString(LDateKey) = LToday, 'First use of the day advances date');
+    Check(LRegistry.ReadString(LKey) = LProof, 'Date update preserves proof bytes');
+    Check(LRegistry.GetKeyInfo(LBefore), 'Read key timestamp before repeat verification');
+    Sleep(30);
+    Check(DAIPolicyTrusted(LRoot, LScope, 'ab' + #0 + 'c', 'test', False), 'Repeat verification succeeds');
+    Check(LRegistry.GetKeyInfo(LAfter), 'Read key timestamp after repeat verification');
+    Check(CompareFileTime(LBefore.FileTime, LAfter.FileTime) = 0, 'No registry write for same-day use');
+    LRegistry.WriteInteger(LDateKey, 123);
+    Check(DAIPolicyTrusted(LRoot, LScope, 'ab' + #0 + 'c', 'test', False), 'Malformed metadata cannot revoke trust');
+    Check(LRegistry.ReadString(LDateKey) = LToday, 'Invalid date type repaired');
+    LRegistry.WriteString(LDateKey, '2000-01-01');
+    LRegistry.WriteString(LKey, 'invalid');
     Check(not DAIPolicyTrusted(LRoot, LScope, 'ab' + #0 + 'c', 'test', False), 'Broken DPAPI data cannot be trusted');
+    Check(LRegistry.ReadString(LDateKey) = '2000-01-01', 'Broken proof cannot refresh usage');
+    Check(LRegistry.DeleteValue(LKey), 'Remove proof only');
+    LRegistry.WriteString(LDateKey, LToday);
+    Check(not DAIPolicyTrusted(LRoot, LScope, 'ab' + #0 + 'c', 'test', False), 'A date alone grants nothing');
   finally
-    LNames.Free;
     LRegistry.Free;
   end;
 
@@ -689,15 +712,13 @@ var
   LRoot: string;
 begin
   LRoot := TDAISettings.Instance.RegistryRoot;
-  if not LRoot.StartsWith('Software\DAI\PermissionOptionsTests\') then
+  if not LRoot.StartsWith(CDAIPolicyTestPrefix + '{') then
     raise EInvalidOperation.Create('Unexpected fixture registry path.');
   LRegistry := TRegistry.Create(KEY_READ or KEY_WRITE);
   try
     LRegistry.RootKey := HKEY_CURRENT_USER;
-    LRegistry.DeleteKey(LRoot + '\Permissions');
-    LRegistry.DeleteKey(LRoot + '\PermissionsV2\Workspace');
-    LRegistry.DeleteKey(LRoot + '\PermissionsV2');
-    LRegistry.DeleteKey(LRoot);
+    if LRegistry.KeyExists(LRoot) and not LRegistry.DeleteKey(LRoot) then
+      raise EInvalidOperation.Create('Could not remove permission test registry key.');
   finally
     LRegistry.Free;
   end;

@@ -2,6 +2,9 @@
 
 interface
 
+const
+  CDAIPolicyTestPrefix = 'Software\DelphiAI\DAI-ProjectGroupTests-';
+
 type
   TDAISettings = class
   private
@@ -18,15 +21,12 @@ implementation
 
 uses System.IOUtils, System.SysUtils, System.Win.Registry, Winapi.Windows;
 
-const
-  CTestKey = 'Software\DAI\ProjectGroupTests\';
-
 class destructor TDAISettings.Finalize;
 var
   LRegistry: TRegistry;
 begin
   if Assigned(FInstance) then
-    if FInstance.RegistryRoot.StartsWith(CTestKey + '{') then
+    if FInstance.RegistryRoot.StartsWith(CDAIPolicyTestPrefix + '{') then
     begin
       LRegistry := TRegistry.Create(KEY_READ or KEY_WRITE);
       try
@@ -47,7 +47,7 @@ begin
   begin
     CreateGUID(LGuid);
     FInstance := TDAISettings.Create;
-    FInstance.RegistryRoot := CTestKey + GUIDToString(LGuid);
+    FInstance.RegistryRoot := CDAIPolicyTestPrefix + GUIDToString(LGuid);
   end;
   Result := FInstance;
 end;

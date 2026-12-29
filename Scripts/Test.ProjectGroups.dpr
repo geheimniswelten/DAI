@@ -1189,7 +1189,7 @@ var
 begin
   // Isolate both the shared Windows-user key and the synthetic BDS profile in an empty test hive.
   LProfile := TDAISettings.Instance.RegistryRoot;
-  Check(LProfile.StartsWith('Software\DAI\ProjectGroupTests\{'), 'temporary test registry location');
+  Check(LProfile.StartsWith(CDAIPolicyTestPrefix + '{'), 'temporary test registry location');
   LRegistry := TRegistry.Create(KEY_ALL_ACCESS);
   try
     LRegistry.RootKey := HKEY_CURRENT_USER;

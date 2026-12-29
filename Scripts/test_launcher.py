@@ -30,7 +30,7 @@ VERSION = "launcher-fixture-version"
 POLICY_KEY = r"Software\DelphiAI\DAI"
 POLICY_VALUE = "AllowIDEStartStop"
 USAGE_KEY = POLICY_KEY + r"\UsageLog"
-TEST_REGISTRY_PREFIX = "Software\\DelphiAI\\DAI-Launcher-Tests\\"
+TEST_REGISTRY_PREFIX = "Software\\DelphiAI\\DAI-Launcher-Tests-"
 MODERN_META = {"io.modelcontextprotocol/protocolVersion": "2026-07-28",
                "io.modelcontextprotocol/clientCapabilities": {}}
 CHECKS = 0

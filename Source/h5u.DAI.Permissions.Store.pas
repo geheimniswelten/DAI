@@ -49,8 +49,10 @@ uses
 function DAIPolicyRoot(const AProfile: string): string;
 begin
   // Keep the entire trust store outside BDS (including alternate IDE registry profiles).
-  if AProfile.StartsWith('Software\DAI\PermissionOptionsTests\') or AProfile.StartsWith('Software\DAI\ProjectGroupTests\') then
+  {$IF DECLARED(CDAIPolicyTestPrefix)}
+  if AProfile.StartsWith(CDAIPolicyTestPrefix + '{') then
     Exit(AProfile);
+  {$ENDIF}
   Result := 'Software\DelphiAI\DAI';
 end;
 
@@ -224,7 +226,8 @@ begin
   Result := 'HKCU\' + DAIPolicyRoot(TDAISettings.Instance.RegistryRoot) + '\PermissionsV2';
 end;
 
-function GlobalSnapshot(const ARegistry: TRegistry; const ACategory: TDAIPermissionCategory; const AReplacement: string; out ALevel: TDAIPermissionLevel; out ADetails: string): string;
+function GlobalSnapshot(const ARegistry: TRegistry; const ACategory: TDAIPermissionCategory; const AReplacement: string;
+  out ALevel: TDAIPermissionLevel; out ADetails: string): string;
 var
   LCategory: TDAIPermissionCategory;
   LKey, LValue: string;

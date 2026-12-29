@@ -45,7 +45,7 @@ foreach ($currentPlatform in $platforms) {
     $executables[$currentPlatform] = Join-Path $outputDirectory 'Test.Usage.exe'
 }
 
-$testPrefix = 'Software\DelphiAI\DAI-Launcher-Tests\'
+$testPrefix = 'Software\DelphiAI\DAI-Launcher-Tests-'
 $registry = [Microsoft.Win32.RegistryKey]::OpenBaseKey(
     [Microsoft.Win32.RegistryHive]::CurrentUser, [Microsoft.Win32.RegistryView]::Registry64)
 
@@ -68,7 +68,7 @@ function Invoke-IsolatedUsageCheck {
     }
     finally {
         [Environment]::SetEnvironmentVariable('DAI_LAUNCHER_TEST_HKCU_ROOT', $previousTestRoot, 'Process')
-        # This is exactly one validated GUID child under the dedicated tests root.
+        # This is exactly one validated GUID with the dedicated test prefix.
         $registry.DeleteSubKeyTree($testRoot, $false)
     }
 }

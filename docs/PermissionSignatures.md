@@ -33,5 +33,22 @@ Einzelne Werkzeugfreigaben und das Speichern anderer Optionen können abgelehnte
 - DAI prüft beim Lesen den angezeigten Stand erneut. Nach einer Änderung gilt die bisherige Bestätigung für die neue Fassung nicht mehr.
   Ein Nutzer mit Schreibzugriff auf Dateien und Registry sowie ein Programm unter demselben Konto können den lokalen Vertrauensspeicher verändern.
 
+## Letzte erfolgreiche Prüfung
+
+Ab 1.2.46 steht neben jedem `PolicyProof_<Hash>` unter `HKCU\Software\DelphiAI\DAI` ein
+`PolicyLastUsed_<Hash>` mit demselben Namensende. Der Zeichenfolgenwert enthält das lokale Datum
+im Format `JJJJ-MM-TT`. DAI setzt es beim Bestätigen und aktualisiert es bei der ersten erfolgreichen
+Prüfung an einem anderen Tag. Das gilt auch für globale Regeln und Gruppen. Ein abgelehnter oder
+ungültiger Nachweis erhält kein neues Datum.
+
+Das Datum dient nur der Übersicht. Fehlt es bei einer älteren Bestätigung, ergänzt DAI es bei der
+nächsten erfolgreichen Prüfung. Die Prüfung bleibt auch ohne Schreibzugriff auf das Datum möglich.
+Die Freigabe läuft nicht automatisch ab.
+
+Zum späteren Aufräumen können die beiden zusammengehörigen Werte eines ungenutzten Nachweises
+gemeinsam entfernt werden. Bei der nächsten Verwendung der zugehörigen Regel ist eine neue
+Bestätigung erforderlich. Die Berechtigungsdatei selbst und die unter `PermissionsV2` gespeicherten
+Regeln bleiben dabei erhalten.
+
 Die [Windows-Dokumentation zu CryptProtectData](https://learn.microsoft.com/en-us/windows/win32/api/dpapi/nf-dpapi-cryptprotectdata)
 beschreibt die Bindung an das Benutzerkonto.

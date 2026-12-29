@@ -15,7 +15,7 @@ $stubDirectory = Join-Path $PSScriptRoot 'LifecycleSettingsTests'
 $launcherTestDirectory = Join-Path $PSScriptRoot 'LauncherTests'
 $sourceDirectory = Join-Path $projectRoot 'Source'
 $platforms = if ($Platform -eq 'Both') { @('Win32', 'Win64') } else { @($Platform) }
-$testPrefix = 'Software\DelphiAI\DAI-Launcher-Tests\'
+$testPrefix = 'Software\DelphiAI\DAI-Launcher-Tests-'
 $registry = [Microsoft.Win32.RegistryKey]::OpenBaseKey(
     [Microsoft.Win32.RegistryHive]::CurrentUser, [Microsoft.Win32.RegistryView]::Registry64)
 try {
@@ -61,7 +61,7 @@ try {
         }
         finally {
             [Environment]::SetEnvironmentVariable('DAI_LAUNCHER_TEST_HKCU_ROOT', $previousTestRoot, 'Process')
-            # The complete deletion target is the validated GUID child within the
+            # The complete deletion target is the validated GUID with the
             # dedicated test prefix, never the actual DAI or BDS registry root.
             $registry.DeleteSubKeyTree($testRoot, $false)
         }

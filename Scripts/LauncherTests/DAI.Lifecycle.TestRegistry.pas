@@ -10,7 +10,7 @@ uses
   Winapi.Windows;
 
 const
-  CTestPrefix = 'Software\DelphiAI\DAI-Launcher-Tests\';
+  CTestPrefix = 'Software\DelphiAI\DAI-Launcher-Tests-';
 
 var
   GTestRoot: HKEY;

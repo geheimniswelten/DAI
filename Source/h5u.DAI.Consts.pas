@@ -12,7 +12,7 @@ const
   {$ENDIF}
   CDAIName = 'DAI';
   CDAIDisplayName = 'Delphi AI';
-  CDAIVersion = '1.2.45';
+  CDAIVersion = '1.2.46';
   CDAIDefaultPort = 7331;
   CDAIDefaultBindAddress = '127.0.0.1';
   CDAIMcpPath = '/mcp';

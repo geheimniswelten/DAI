@@ -137,7 +137,7 @@ laufen; Status erneut prüfen. Auch ohne Token funktionieren die lokalen Prozess
 Manueller Aufruf (der Client kommuniziert anschließend über STDIN/STDOUT):
 
 ```text
-DAI.McpBridge.exe --launcher --url http://127.0.0.1:7331/mcp --ide "C:\Program Files (x86)\Embarcadero\Studio\37.0\bin\bds.exe" --dai-version 1.2.45
+DAI.McpBridge.exe --launcher --url http://127.0.0.1:7331/mcp --ide "C:\Program Files (x86)\Embarcadero\Studio\37.0\bin\bds.exe" --dai-version 1.2.46
 ```
 
 Alle automatisch registrierten Starthelfer und die Angaben für die manuelle Registrierung enthalten mit `--dai-version` die DAI-Version der registrierenden IDE.
@@ -1575,7 +1575,7 @@ Für eine manuelle Auswahl aus bereits gebauten Dateien steht weiterhin das Arch
 Mit `-Force` ersetzt es eine vorhandene ZIP.
 
 ```powershell
-.\BuildHelper\New-DAIReleaseArchive.ps1 -Version 1.2.45 -Target 11-Win32,13-Win32,13-Win64
+.\BuildHelper\New-DAIReleaseArchive.ps1 -Version 1.2.46 -Target 11-Win32,13-Win32,13-Win64
 ```
 
 Das Beispiel übernimmt die Binaries aus `Build/_Win32` und `Build/_Win64`. Für den Upload mit `RELEASE.cmd` lässt sich GitHub CLI bei Bedarf

@@ -823,7 +823,8 @@ begin
   end;
 end;
 
-function ManagedCodexConfigCurrent(const AConfig, AWithoutManaged, AManagedConfig: string; const AFirstPosition: Integer; out ABridgeNeedsUpdate: Boolean; out ABridgeVersion: string): Boolean;
+function ManagedCodexConfigCurrent(const AConfig, AWithoutManaged, AManagedConfig: string; const AFirstPosition: Integer;
+  out ABridgeNeedsUpdate: Boolean; out ABridgeVersion: string): Boolean;
 var
   LActual, LExpected: TStringList;
   LExpectedLine, LLauncherHeader, LRebuilt: string;

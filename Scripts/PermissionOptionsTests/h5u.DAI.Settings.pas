@@ -2,6 +2,9 @@
 
 interface
 
+const
+  CDAIPolicyTestPrefix = 'Software\DelphiAI\DAI-PermissionOptionsTests-';
+
 type
   TDAISettings = class sealed
   private
@@ -27,7 +30,7 @@ var
 begin
   FInstance := TDAISettings.Create;
   CreateGUID(LGuid);
-  FInstance.RegistryRoot := 'Software\DAI\PermissionOptionsTests\' + GUIDToString(LGuid);
+  FInstance.RegistryRoot := CDAIPolicyTestPrefix + GUIDToString(LGuid);
 end;
 
 class destructor TDAISettings.Finalize;
@@ -37,7 +40,7 @@ end;
 
 class function TDAISettings.Instance: TDAISettings;
 begin
-  if not FInstance.IsolatedHive and not FInstance.RegistryRoot.StartsWith('Software\DAI\PermissionOptionsTests\') then
+  if not FInstance.IsolatedHive and not FInstance.RegistryRoot.StartsWith(CDAIPolicyTestPrefix + '{') then
     raise EInvalidOperation.Create('The isolated permission test registry root has not been initialized.');
   Result := FInstance;
 end;

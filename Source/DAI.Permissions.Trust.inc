@@ -82,9 +82,32 @@ var
   GDeclined: TDictionary<string, string>;
   GReviewing: Boolean;
 
-function ProofName(const AScope: string): string;
+// Usage dates are advisory. A missing, malformed or read-only value must
+// never grant access or invalidate an otherwise verified proof.
+procedure RecordPolicyUse(const AKey: HKEY; const AId: string);
+var
+  LName, LToday: string;
+  LStored: array[0..10] of Char;
+  LSize, LType: DWORD;
+  LWriter: HKEY;
 begin
-  Result := 'PolicyProof_' + THashSHA2.GetHashString(AScope);
+  LName := 'PolicyLastUsed_' + AId;
+  LToday := FormatDateTime('yyyy-mm-dd', Date);
+  LSize := SizeOf(LStored);
+  if RegQueryValueEx(AKey, PChar(LName), nil, @LType, @LStored[0], @LSize) = ERROR_SUCCESS then
+    if (LType = REG_SZ) and (LSize = SizeOf(LStored)) then
+      if CompareMem(@LStored[0], PChar(LToday), SizeOf(LStored)) then
+        Exit;
+
+  // Request write access only when a date is missing or out of date.
+  if RegOpenKeyEx(AKey, nil, 0, KEY_SET_VALUE, LWriter) <> ERROR_SUCCESS then
+    Exit;
+  try
+    RegSetValueEx(LWriter, PChar(LName), 0, REG_SZ, PByte(PChar(LToday)),
+      (Length(LToday) + 1) * SizeOf(Char));
+  finally
+    RegCloseKey(LWriter);
+  end;
 end;
 
 function BoundScope(const AProfile, AScope: string): string;
@@ -95,15 +118,17 @@ end;
 procedure DAISealPolicy(const AProfile, AScope, AContent: string);
 var
   LRegistry: TRegistry;
-  LProof: string;
+  LId, LProof: string;
 begin
+  LId := THashSHA2.GetHashString(AScope);
   LProof := DAICreatePolicyProof(BoundScope(AProfile, AScope), AContent);
   LRegistry := TRegistry.Create(KEY_READ or KEY_WRITE);
   try
     LRegistry.RootKey := HKEY_CURRENT_USER;
     if not LRegistry.OpenKey(AProfile, True) then
       RaiseLastOSError;
-    LRegistry.WriteString(ProofName(AScope), LProof);
+    LRegistry.WriteString('PolicyProof_' + LId, LProof);
+    RecordPolicyUse(LRegistry.CurrentKey, LId);
   finally
     LRegistry.Free;
   end;
@@ -112,12 +137,13 @@ end;
 function DAIPolicyTrusted(const AProfile, AScope, AContent, ADetails: string; const ACanAsk: Boolean): Boolean;
 var
   LRegistry: TRegistry;
-  LName, LProof, LDeclined: string;
+  LId, LName, LProof, LDeclined: string;
 begin
   Result := False;
   if (AContent = '') or (Trim(AScope) = '') or (Trim(ADetails) = '') then
     Exit;
-  LName := ProofName(AScope);
+  LId := THashSHA2.GetHashString(AScope);
+  LName := 'PolicyProof_' + LId;
   LRegistry := TRegistry.Create(KEY_READ);
   try
     LRegistry.RootKey := HKEY_CURRENT_USER;
@@ -125,8 +151,10 @@ begin
       (LRegistry.GetDataType(LName) = rdString) and (LRegistry.GetDataSize(LName) <= 16386) then
     begin
       LProof := LRegistry.ReadString(LName);
-      if DAIVerifyPolicyProof(BoundScope(AProfile, AScope), AContent, LProof) then
+      if DAIVerifyPolicyProof(BoundScope(AProfile, AScope), AContent, LProof) then begin
+        RecordPolicyUse(LRegistry.CurrentKey, LId);
         Exit(True);
+      end;
     end;
   finally
     LRegistry.Free;

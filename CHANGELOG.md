@@ -1,5 +1,10 @@
 # Änderungsprotokoll
 
+## 1.2.46
+
+- DAI merkt sich zu jeder lokalen Berechtigungsbestätigung den Tag der letzten erfolgreichen Prüfung. Bestehende Bestätigungen erhalten das Datum bei der nächsten Nutzung.
+- Die Tests verwenden eigene temporäre Schlüssel unter `HKCU\Software\DelphiAI` und hinterlassen nach erfolgreichem Abschluss keine leeren Testzweige.
+
 ## 1.2.45
 
 - `Build.ps1` erstellt nach erfolgreichen Release-Builds eine ZIP mit den neu gebauten IDE-Packages und Bridges. `RELEASE.cmd` ergänzt die enthaltenen Delphi-Versionen und IDE-Architekturen im Release-Text.
